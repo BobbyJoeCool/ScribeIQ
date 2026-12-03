@@ -132,3 +132,106 @@ describe("FileTab", () => {
     expect(screen.getByText("Needs HF_TOKEN in .env (see README).")).toBeTruthy();
   });
 });
+
+describe("FileTab with ElevenLabs", () => {
+  const cloud = { ...settings, elevenlabs: true, hf_token: false };
+  const usage = {
+    used: 3000,
+    limit: 10000,
+    remaining: 7000,
+    reserve: 200,
+    available: 6800,
+    available_minutes: 170,
+    resets: "2026-12-28",
+  };
+  const engine = () => screen.getByLabelText("Engine") as HTMLSelectElement;
+  const pickCloud = () => fireEvent.change(engine(), { target: { value: "elevenlabs" } });
+
+  it("hides the engine picker when no key is set", () => {
+    routes();
+    renderWithProviders(<FileTab settings={settings} />);
+    expect(screen.queryByLabelText("Engine")).toBeNull();
+  });
+
+  it("defaults to Local and sends engine=local", async () => {
+    const spy = routes();
+    renderWithProviders(<FileTab settings={cloud} />);
+    expect(engine().value).toBe("local");
+    expect(screen.getByLabelText("Whisper model")).toBeTruthy();
+    choose("talk.m4a");
+    fireEvent.click(screen.getByRole("button", { name: "Transcribe" }));
+    await waitFor(() => expect(calls(spy, "POST", "/api/files/transcribe")).toHaveLength(1));
+    expect(sentForm(spy).get("engine")).toBe("local");
+    expect(calls(spy, "GET", "/api/elevenlabs/usage")).toHaveLength(0);
+  });
+
+  it("shows the time left, hides local-only controls, and sends engine=elevenlabs", async () => {
+    const spy = routes({ "GET /api/elevenlabs/usage": usage });
+    renderWithProviders(<FileTab settings={cloud} />);
+    pickCloud();
+    expect(await screen.findByText("7,000 of 10,000 credits left this month · about 2 h 50 min of ElevenLabs time (resets Dec 28).")).toBeTruthy();
+    expect(screen.queryByLabelText("Whisper model")).toBeNull();
+    expect(screen.queryByText("Needs HF_TOKEN in .env (see README).")).toBeNull();
+    expect(screen.getByText("ElevenLabs labels the speakers; no HF_TOKEN needed.")).toBeTruthy();
+
+    choose("episode.mp3");
+    fireEvent.change(screen.getByDisplayValue("2"), { target: { value: "3" } });
+    fireEvent.click(screen.getByRole("button", { name: "Transcribe" }));
+    await waitFor(() => expect(calls(spy, "POST", "/api/files/transcribe")).toHaveLength(1));
+    const form = sentForm(spy);
+    expect(form.get("engine")).toBe("elevenlabs");
+    expect(form.get("num_speakers")).toBe("3");
+
+    push(snap("Idle", { job: job({ status: "done", progress: 1, transcript_id: "talk" }) }));
+    await screen.findByText("From talk.m4a.");
+    await waitFor(() => expect(calls(spy, "GET", "/api/elevenlabs/usage")).toHaveLength(2));
+  });
+
+  it("warns when the month's time is used up", async () => {
+    routes({ "GET /api/elevenlabs/usage": { ...usage, used: 9900, remaining: 100, available: 0, available_minutes: 0 } });
+    renderWithProviders(<FileTab settings={cloud} />);
+    pickCloud();
+    const line = await screen.findByText("100 of 10,000 credits left this month · no ElevenLabs time left (resets Dec 28).");
+    expect(line.className).toContain("warn");
+  });
+
+  it("says so when the credits can't be checked", async () => {
+    routes({ "GET /api/elevenlabs/usage": { status: 400, body: { detail: "ElevenLabs refused the API key." } } });
+    renderWithProviders(<FileTab settings={cloud} />);
+    pickCloud();
+    expect(await screen.findByText("Couldn't check ElevenLabs credits: ElevenLabs refused the API key.")).toBeTruthy();
+  });
+
+  it("refuses a file that won't fit and offers Local instead", async () => {
+    const message = "This file needs about 12,000 ElevenLabs credits, but only 6,800 are left this month.";
+    const spy = routes({
+      "GET /api/elevenlabs/usage": usage,
+      "POST /api/files/transcribe": { status: 409, body: { detail: message } },
+    });
+    renderWithProviders(<FileTab settings={cloud} />);
+    pickCloud();
+    choose("long.mp3");
+    fireEvent.click(screen.getByRole("button", { name: "Transcribe" }));
+    expect((await screen.findByRole("alert")).textContent).toContain(message);
+    expect(screen.getByRole("button", { name: "Transcribe" })).toHaveProperty("disabled", false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Use Local instead" }));
+    expect(engine().value).toBe("local");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByLabelText("Whisper model")).toBeTruthy();
+    expect(calls(spy, "POST", "/api/files/transcribe")).toHaveLength(1);
+  });
+
+  it("shows other ElevenLabs errors as a toast, without the Local offer", async () => {
+    routes({
+      "GET /api/elevenlabs/usage": usage,
+      "POST /api/files/transcribe": { status: 400, body: { detail: "Couldn't reach ElevenLabs." } },
+    });
+    renderWithProviders(<FileTab settings={cloud} />);
+    pickCloud();
+    choose("ep.mp3");
+    fireEvent.click(screen.getByRole("button", { name: "Transcribe" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Couldn't reach ElevenLabs.");
+    expect(screen.queryByRole("button", { name: "Use Local instead" })).toBeNull();
+  });
+});

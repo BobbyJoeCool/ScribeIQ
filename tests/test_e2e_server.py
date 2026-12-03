@@ -30,11 +30,12 @@ class EnableTests(unittest.TestCase):
         e2e_server.require_enabled({"SCRIBEIQ_E2E": "1"})
 
     def test_real_app_never_uses_the_fakes(self):
-        from scribeiq import api, calls, pipeline
+        from scribeiq import api, calls, elevenlabs, pipeline
         app = api.create_app(serve_frontend=False)
         self.assertNotEqual(app.state.studio.recorder_bin, e2e_server.FAKE_RECORDER)
         self.assertIsNot(calls.transcribe_call, e2e_server.stub_call)
         self.assertIsNot(pipeline.transcribe_source, e2e_server.stub_file)
+        self.assertNotIsInstance(elevenlabs.default_client(), e2e_server.FakeElevenLabs)
 
 
 class StubAppTests(unittest.TestCase):
@@ -87,6 +88,25 @@ class StubAppTests(unittest.TestCase):
         job = self.wait(r.json()["id"])
         self.assertEqual(job["status"], "failed")
         self.assertIn("Couldn't read bad.m4a as audio", job["error"])
+
+    def test_fake_elevenlabs(self):
+        self.assertTrue(self.client.get("/api/config").json()["elevenlabs"])
+        self.assertEqual(self.client.get("/api/elevenlabs/usage").json()["available_minutes"],
+                         170.0)
+        r = self.client.post("/api/files/transcribe",
+                             files={"file": ("ep.mp3", b"x", "audio/mpeg")},
+                             data={"engine": "elevenlabs"})
+        job = self.wait(r.json()["id"])
+        transcript = self.client.get(f"/api/transcripts/{job['transcript_id']}").json()
+        self.assertEqual(transcript["engine"], "elevenlabs")
+        self.assertEqual(transcript["segments"][0]["text"], "Welcome to ep.mp3, via ElevenLabs.")
+
+    def test_fake_elevenlabs_refuses_a_long_file(self):
+        r = self.client.post("/api/files/transcribe",
+                             files={"file": ("long.mp3", b"x", "audio/mpeg")},
+                             data={"engine": "elevenlabs"})
+        self.assertEqual(r.status_code, 409)
+        self.assertIn("ElevenLabs credits", r.json()["detail"])
 
 
 class FakeTokenTests(unittest.TestCase):

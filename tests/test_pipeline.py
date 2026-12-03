@@ -184,6 +184,37 @@ class PrepareAudioTests(unittest.TestCase):
         self.assertEqual(tuple(result["waveform"].shape), (2, 8000))
 
 
+class AudioDurationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+
+    @unittest.skipUnless(shutil.which("ffprobe"), "ffprobe not installed")
+    def test_length_of_a_fixture_wav(self):
+        wav = write_wav(self.dir / "a.wav", seconds=1.5)
+        self.assertAlmostEqual(pipeline.audio_duration(wav), 1.5, places=2)
+
+    @unittest.skipUnless(shutil.which("ffprobe"), "ffprobe not installed")
+    def test_unreadable_file(self):
+        bad = self.dir / "bad.m4a"
+        bad.write_text("not audio")
+        with self.assertRaisesRegex(pipeline.PipelineError, "Couldn't read bad.m4a as audio"):
+            pipeline.audio_duration(bad)
+
+    def test_missing_ffprobe(self):
+        with mock.patch.object(pipeline.shutil, "which", return_value=None):
+            with self.assertRaisesRegex(pipeline.PipelineError, "brew install ffmpeg"):
+                pipeline.audio_duration(self.dir / "a.wav")
+
+    def test_no_duration_reported(self):
+        done = mock.Mock(stdout="N/A\n")
+        with mock.patch.object(pipeline.shutil, "which", return_value="/bin/ffprobe"), \
+                mock.patch.object(pipeline.subprocess, "run", return_value=done):
+            with self.assertRaisesRegex(pipeline.PipelineError, "Couldn't tell how long"):
+                pipeline.audio_duration(self.dir / "a.wav")
+
+
 class SpeakerTests(unittest.TestCase):
     def test_assign_speakers_by_largest_overlap(self):
         segments = [{"start": 0, "end": 4, "text": "a"}, {"start": 10, "end": 11, "text": "b"}]
@@ -290,6 +321,87 @@ class TranscribeSourceTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 pipeline.transcribe_source("a.wav", identify_speakers=False)
         self.assertFalse(self.wav.exists())
+
+    def test_unknown_engine(self):
+        with self.assertRaisesRegex(pipeline.PipelineError, "Unknown engine 'cloud'"):
+            pipeline.transcribe_source("a.wav", engine="cloud")
+
+
+class FakeClient:
+    """Stands in for elevenlabs.Client: records calls, returns raw labels."""
+
+    def __init__(self, fail_budget=False):
+        self.fail_budget = fail_budget
+        self.calls = []
+
+    def check_file(self, path):
+        from scribeiq.elevenlabs import BudgetExceeded
+        self.calls.append(("check_file", path))
+        if self.fail_budget:
+            raise BudgetExceeded("too long")
+        return 60.0
+
+    def transcribe(self, path, *, diarize, num_speakers):
+        self.calls.append(("transcribe", path, diarize, num_speakers))
+        seg = {"start": 0.0, "end": 1.0, "text": "Hi."}
+        return [{**seg, "speaker": "SPEAKER_03"}, {**seg, "speaker": "SPEAKER_01"}] \
+            if diarize else [seg]
+
+
+class ElevenLabsSourceTests(unittest.TestCase):
+    """transcribe_source(engine="elevenlabs") with a fake client: no WAV, no
+    Whisper, no HF_TOKEN, and nothing sent anywhere."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.audio = Path(self.tmp.name) / "ep.mp3"
+        self.audio.write_bytes(b"mp3")
+        self.client = FakeClient()
+        patcher = mock.patch("scribeiq.elevenlabs.default_client", return_value=self.client)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_uploads_the_original_file_and_names_speakers(self):
+        steps = []
+        with mock.patch.dict(os.environ, {"HF_TOKEN": ""}), \
+                mock.patch.object(pipeline, "prepare_audio") as prepare:
+            segments = pipeline.transcribe_source(str(self.audio), engine="elevenlabs",
+                                                  num_speakers=3,
+                                                  progress=lambda f, s: steps.append(s))
+        prepare.assert_not_called()
+        self.assertEqual(self.client.calls, [("check_file", self.audio),
+                                             ("transcribe", self.audio, True, 3)])
+        self.assertEqual([s["speaker"] for s in segments], ["Speaker 1", "Speaker 2"])
+        self.assertEqual(steps[1], "Checking ElevenLabs credits...")
+
+    def test_without_speakers(self):
+        segments = pipeline.transcribe_source(str(self.audio), engine="elevenlabs",
+                                              identify_speakers=False)
+        self.assertEqual(segments, [{"start": 0.0, "end": 1.0, "text": "Hi."}])
+
+    def test_over_budget_stops_before_upload(self):
+        self.client.fail_budget = True
+        with self.assertRaisesRegex(pipeline.PipelineError, "too long"):
+            pipeline.transcribe_source(str(self.audio), engine="elevenlabs")
+        self.assertEqual([c[0] for c in self.client.calls], ["check_file"])
+
+    def test_link_is_downloaded_then_checked_and_the_copy_deleted(self):
+        url = "https://example.com/ep.mp3"
+        with mock.patch.object(pipeline, "fetch_url", return_value=self.audio), \
+                mock.patch.object(pipeline, "clear_cached_audio") as clear:
+            pipeline.transcribe_source(url, engine="elevenlabs")
+        self.assertEqual(self.client.calls[0], ("check_file", self.audio))
+        clear.assert_called_once_with(url)
+
+    def test_missing_file(self):
+        with self.assertRaisesRegex(pipeline.PipelineError, "File not found"):
+            pipeline.transcribe_source(str(self.audio) + ".nope", engine="elevenlabs")
+
+    def test_not_set_up(self):
+        with mock.patch("scribeiq.elevenlabs.default_client", return_value=None):
+            with self.assertRaisesRegex(pipeline.PipelineError, "ELEVENLABS_API_KEY"):
+                pipeline.transcribe_source(str(self.audio), engine="elevenlabs")
 
 
 if __name__ == "__main__":

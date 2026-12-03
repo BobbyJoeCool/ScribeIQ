@@ -7,7 +7,7 @@ import HistoryTab from "./HistoryTab";
 
 const items: TranscriptSummary[] = [
   { id: "call", title: "Weekly sync", created: "2026-11-18T09:30:00", kind: "call", duration: 600, speakers: ["Me", "Them"], legacy: false },
-  { id: "talk", title: "Conference talk", created: "2026-11-17T12:00:00", kind: "file", duration: 3900, speakers: [], legacy: false },
+  { id: "talk", title: "Conference talk", created: "2026-11-17T12:00:00", kind: "file", engine: "elevenlabs", duration: 3900, speakers: [], legacy: false },
   { id: "old", title: "old notes", created: "2026-01-01T08:00:00", kind: null, duration: null, speakers: [], legacy: true },
 ];
 
@@ -32,7 +32,8 @@ describe("HistoryTab", () => {
     const titles = within(list).getAllByRole("button").map((b) => b.querySelector("span")!.textContent);
     expect(titles).toEqual(["Weekly sync", "Conference talk", "old notes"]);
     expect(within(list).getByText(/10 min · Call/)).toBeTruthy();
-    expect(within(list).getByText(/1 h 5 min · File/)).toBeTruthy();
+    expect(within(list).getByText(/1 h 5 min · File · ElevenLabs/)).toBeTruthy();
+    expect(within(list).getByText(/10 min · Call$/)).toBeTruthy(); // local: no engine label
     expect(within(list).getByText(/Text only/)).toBeTruthy();
     expect(within(list).getByText("Me, Them")).toBeTruthy();
     expect(screen.getByText("Choose a transcript to open it.")).toBeTruthy();

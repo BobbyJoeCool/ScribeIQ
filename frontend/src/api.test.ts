@@ -71,7 +71,15 @@ describe("api errors", () => {
 
   it("uses the server's detail message", async () => {
     fail(409, JSON.stringify({ detail: "Can't finish while recording" }));
-    await expect(api.finish("", 1, "turbo")).rejects.toThrow(new ApiError("Can't finish while recording"));
+    await expect(api.finish("", 1, "turbo")).rejects.toThrow(new ApiError("Can't finish while recording", 409));
+  });
+
+  it("keeps the HTTP status so callers can tell a refusal apart", async () => {
+    fail(409, JSON.stringify({ detail: "Too long for this month" }));
+    const error = await api.elevenlabsUsage().catch((e) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error.status).toBe(409);
+    expect(error.message).toBe("Too long for this month");
   });
 
   it("uses the first validation message", async () => {

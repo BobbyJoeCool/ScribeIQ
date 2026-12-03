@@ -12,7 +12,9 @@ from unittest import mock
 
 from scribeiq import config
 
-KEYS = ("SCRIBEIQ_HOME", "SCRIBEIQ_RECORDER", "SCRIBEIQ_MY_NAME", "SCRIBEIQ_LANGUAGE")
+KEYS = ("SCRIBEIQ_HOME", "SCRIBEIQ_RECORDER", "SCRIBEIQ_MY_NAME", "SCRIBEIQ_LANGUAGE",
+        "ELEVENLABS_API_KEY", "SCRIBEIQ_ELEVENLABS_MODEL",
+        "SCRIBEIQ_ELEVENLABS_CREDITS_PER_MINUTE", "SCRIBEIQ_ELEVENLABS_RESERVE_MINUTES")
 
 
 class DotenvTests(unittest.TestCase):
@@ -50,7 +52,10 @@ class DefaultsTests(unittest.TestCase):
             module = importlib.reload(config)
             values = {k: getattr(module, k) for k in ("DATA_DIR", "RECORDINGS_DIR",
                                                       "TRANSCRIPTS_DIR", "RECORDER_BIN",
-                                                      "MY_NAME", "LANGUAGE")}
+                                                      "MY_NAME", "LANGUAGE",
+                                                      "ELEVENLABS_API_KEY", "ELEVENLABS_MODEL",
+                                                      "ELEVENLABS_CREDITS_PER_MINUTE",
+                                                      "ELEVENLABS_RESERVE_MINUTES")}
         importlib.reload(config)
         return values
 
@@ -62,6 +67,9 @@ class DefaultsTests(unittest.TestCase):
         self.assertEqual(v["RECORDER_BIN"],
                          config.PROJECT_ROOT / "recorder" / "bin" / "scribe-recorder")
         self.assertEqual((v["MY_NAME"], v["LANGUAGE"]), ("Me", "en"))
+        self.assertEqual((v["ELEVENLABS_API_KEY"], v["ELEVENLABS_MODEL"]), ("", "scribe_v3"))
+        self.assertEqual((v["ELEVENLABS_CREDITS_PER_MINUTE"],
+                          v["ELEVENLABS_RESERVE_MINUTES"]), (66.7, 5))
 
     def test_overrides(self):
         v = self.reload(SCRIBEIQ_HOME="~/Calls", SCRIBEIQ_RECORDER="/opt/rec",
@@ -70,6 +78,20 @@ class DefaultsTests(unittest.TestCase):
         self.assertEqual(v["TRANSCRIPTS_DIR"], Path.home() / "Calls" / "transcripts")
         self.assertEqual(v["RECORDER_BIN"], Path("/opt/rec"))
         self.assertEqual((v["MY_NAME"], v["LANGUAGE"]), ("Bob", "es"))
+
+    def test_elevenlabs_overrides(self):
+        v = self.reload(ELEVENLABS_API_KEY=" key ", SCRIBEIQ_ELEVENLABS_MODEL="scribe_v2",
+                        SCRIBEIQ_ELEVENLABS_CREDITS_PER_MINUTE="33.5",
+                        SCRIBEIQ_ELEVENLABS_RESERVE_MINUTES="0")
+        self.assertEqual((v["ELEVENLABS_API_KEY"], v["ELEVENLABS_MODEL"]), ("key", "scribe_v2"))
+        self.assertEqual((v["ELEVENLABS_CREDITS_PER_MINUTE"],
+                          v["ELEVENLABS_RESERVE_MINUTES"]), (33.5, 0))
+
+    def test_unreadable_numbers_fall_back_to_defaults(self):
+        v = self.reload(SCRIBEIQ_ELEVENLABS_CREDITS_PER_MINUTE="lots",
+                        SCRIBEIQ_ELEVENLABS_RESERVE_MINUTES="")
+        self.assertEqual((v["ELEVENLABS_CREDITS_PER_MINUTE"],
+                          v["ELEVENLABS_RESERVE_MINUTES"]), (66.7, 5))
 
 
 if __name__ == "__main__":

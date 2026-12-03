@@ -17,6 +17,9 @@ Stubs:
 - Transcribing a file returns two speakers (or plain lines without speaker
   identification). A file or link whose name contains "bad" fails the way an
   unreadable file does.
+- ElevenLabs is "set up" with a fake client: usage is fixed, and a file whose
+  name contains "long" is too long for the month's credits. Nothing reaches
+  ElevenLabs.
 - Two transcripts are saved at startup so History is never empty.
 """
 
@@ -30,7 +33,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from scribeiq import api, calls, pipeline  # noqa: E402
+from scribeiq import api, calls, elevenlabs, pipeline  # noqa: E402
 from scribeiq.transcripts import TranscriptStore  # noqa: E402
 
 FAKE_RECORDER = Path(__file__).with_name("fake_recorder.py")
@@ -61,20 +64,48 @@ def stub_call(me_wav, them_wav, *, my_name, their_count, model, session_path, pr
     return calls.merge_tracks(mine, theirs, calls.pause_markers(pauses))
 
 
-def stub_file(source, *, model, identify_speakers, num_speakers, progress):
+def stub_file(source, *, model, identify_speakers, num_speakers, progress, engine="local"):
     name = Path(source).name
-    for fraction, step in ((0.05, "Preparing audio..."), (0.15, f"Transcribing with {model}..."),
-                           (0.7, "Identifying speakers...")):
+    if engine == "elevenlabs":
+        steps = ((0.05, "Preparing audio..."), (0.1, "Checking ElevenLabs credits..."),
+                 (0.2, "Transcribing with ElevenLabs (this can take a few minutes)..."))
+    else:
+        steps = ((0.05, "Preparing audio..."), (0.15, f"Transcribing with {model}..."),
+                 (0.7, "Identifying speakers..."))
+    for fraction, step in steps:
         progress(fraction, step)
         time.sleep(STEP_DELAY)
         if "bad" in name:
             raise pipeline.PipelineError(f"Couldn't read {name} as audio "
                                          "(Invalid data found when processing input).")
-    segments = [{"start": 0.0, "end": 3.0, "text": f"Welcome to {name}."},
+    welcome = f"Welcome to {name}" + (", via ElevenLabs." if engine == "elevenlabs" else ".")
+    segments = [{"start": 0.0, "end": 3.0, "text": welcome},
                 {"start": 3.5, "end": 6.0, "text": "Thanks for having me."}]
     if identify_speakers:
         segments = [{**s, "speaker": f"Speaker {i + 1}"} for i, s in enumerate(segments)]
     return segments
+
+
+class FakeElevenLabs(elevenlabs.Client):
+    """ElevenLabs with the real budget math but no network: 3,000 of 10,000
+    credits used (2 h 50 min available after the reserve). A file whose name
+    contains "long" is five hours, which won't fit; any other is one minute."""
+
+    def __init__(self):
+        super().__init__("e2e-not-a-real-key", credits_per_minute=40, reserve_minutes=5)
+
+    def _request(self, method, path, **kwargs):
+        if path == "/user/subscription":
+            return {"character_count": 0, "character_limit": 10000,
+                    "next_character_count_reset_unix": 1798416000}
+        if path == "/usage/character-stats":
+            return {"usage": {"STT": [3000]}}
+        raise AssertionError(f"The E2E server never calls ElevenLabs ({method} {path}).")
+
+    def check_file(self, path):
+        seconds = 5 * 3600 if "long" in Path(path).name else 60
+        self.check_budget(seconds)
+        return seconds
 
 
 def seed(store: TranscriptStore) -> None:
@@ -98,7 +129,8 @@ def build_app(data_dir: Path):
     seed(TranscriptStore(transcripts))
     return api.create_app(recorder_bin=FAKE_RECORDER, recordings_dir=data_dir / "recordings",
                           transcripts_dir=transcripts, trash_dir=data_dir / "Trash",
-                          call_runner=stub_call, file_runner=stub_file)
+                          call_runner=stub_call, file_runner=stub_file,
+                          elevenlabs_client=FakeElevenLabs())
 
 
 def main(argv=None) -> None:

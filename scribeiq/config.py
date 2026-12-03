@@ -41,3 +41,22 @@ MY_NAME = os.environ.get("SCRIBEIQ_MY_NAME", "Me")
 # silence or room noise gets misread (e.g. as Norwegian) and the whole track is
 # transcribed in that language. "auto" restores guessing.
 LANGUAGE = os.environ.get("SCRIBEIQ_LANGUAGE", "en").strip().lower()
+
+# Optional cloud engine: ElevenLabs speech-to-text. With no key, ScribeIQ only
+# offers local Whisper. See elevenlabs.py.
+ELEVENLABS_API_KEY = os.environ.get("ELEVENLABS_API_KEY", "").strip()
+ELEVENLABS_MODEL = os.environ.get("SCRIBEIQ_ELEVENLABS_MODEL", "scribe_v3").strip()
+
+
+def _number(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, default))
+    except ValueError:
+        return default
+
+
+# Credits ElevenLabs charges per minute of audio, used to estimate a file's
+# cost before uploading it. Measured 2026-12-03: 30 s cost 33, 90 s cost 100.
+ELEVENLABS_CREDITS_PER_MINUTE = _number("SCRIBEIQ_ELEVENLABS_CREDITS_PER_MINUTE", 66.7)
+# Minutes of credits always left unused, as a margin for estimates.
+ELEVENLABS_RESERVE_MINUTES = _number("SCRIBEIQ_ELEVENLABS_RESERVE_MINUTES", 5)

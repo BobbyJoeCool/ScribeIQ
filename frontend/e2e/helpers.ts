@@ -12,6 +12,16 @@ export async function openTab(page: Page, name: "Record" | "Transcribe a file" |
 
 export const transcriptView = (page: Page) => page.getByRole("region", { name: "Transcript" });
 
+/** Drop a small fake audio file on the File tab's drop zone, as a user dragging it from Finder. */
+export async function pickFile(page: Page, name: string) {
+  const dataTransfer = await page.evaluateHandle((fileName) => {
+    const dt = new DataTransfer();
+    dt.items.add(new File(["fake audio bytes"], fileName, { type: "audio/mp4" }));
+    return dt;
+  }, name);
+  await page.getByRole("button", { name: /Drop an audio file|click or drop to replace/ }).dispatchEvent("drop", { dataTransfer });
+}
+
 /** Save a transcript through the API (stubbed transcription of a link) and
  *  return its id, so a spec doesn't depend on another spec's leftovers. */
 export async function createTranscript(request: APIRequestContext, name: string): Promise<string> {
