@@ -40,11 +40,14 @@ export interface Segment {
   marker?: string;
 }
 
+export type Engine = "local" | "elevenlabs";
+
 export interface Transcript {
   id: string;
   title: string;
   created?: string;
   kind?: "call" | "file" | null;
+  engine?: Engine | null;
   labeled: boolean;
   duration?: number | null;
   segments: Segment[];
@@ -58,6 +61,7 @@ export interface TranscriptSummary {
   title: string;
   created: string;
   kind: "call" | "file" | null;
+  engine?: Engine | null;
   duration: number | null;
   speakers: string[];
   legacy: boolean;
@@ -74,9 +78,27 @@ export interface Settings {
   my_name: string;
   hf_token: boolean;
   default_session_name: string;
+  elevenlabs: boolean; // ELEVENLABS_API_KEY is set
 }
 
-export class ApiError extends Error {}
+/** This month's ElevenLabs credits. "available" leaves out the reserve. */
+export interface ElevenLabsUsage {
+  used: number;
+  limit: number;
+  remaining: number;
+  reserve: number;
+  available: number;
+  available_minutes: number;
+  resets: string | null; // ISO date
+}
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status = 0) {
+    super(message);
+    this.status = status;
+  }
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
@@ -86,7 +108,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError("Can't reach the ScribeIQ server. Is it still running?");
   }
   if (!res.ok) {
-    throw new ApiError(await errorMessage(res));
+    throw new ApiError(await errorMessage(res), res.status);
   }
   return (await res.json()) as T;
 }
@@ -120,6 +142,7 @@ export const api = {
   stop: () => request<Snapshot>("/api/session/stop", { method: "POST" }),
   finish: (my_name: string, their_count: number, model: string) =>
     request<Job>("/api/session/finish", json("POST", { my_name, their_count, model })),
+  elevenlabsUsage: () => request<ElevenLabsUsage>("/api/elevenlabs/usage"),
   transcribeFile: (form: FormData) => request<Job>("/api/files/transcribe", { method: "POST", body: form }),
   job: (id: string) => request<Job>(`/api/jobs/${enc(id)}`),
   transcripts: () => request<TranscriptSummary[]>("/api/transcripts"),

@@ -22,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.websockets import WebSocketDisconnect
 
-from . import calls, config, pipeline
+from . import calls, config, elevenlabs, pipeline
 from .recorder import (BUTTONS, SYSTEM_AUDIO, Recorder, RecorderError, State,
                        default_session_name, list_apps, next_state)
 from .transcripts import TRASH, TranscriptNotFound, TranscriptStore
@@ -157,7 +157,7 @@ class Studio:
     # ---- file jobs -------------------------------------------------------
     def transcribe_file(self, source: str, title: str, identify_speakers: bool,
                         num_speakers: int | None, model: str, runner,
-                        cleanup: Path | None = None) -> Job:
+                        cleanup: Path | None = None, engine: str = "local") -> Job:
         with self.lock:
             if self.job_running:
                 if cleanup:
@@ -166,16 +166,17 @@ class Studio:
             job = self._new_job("file")
         threading.Thread(target=self._run_file, daemon=True,
                          args=(job, runner, source, title, identify_speakers, num_speakers,
-                               model, cleanup)).start()
+                               model, cleanup, engine)).start()
         return job
 
     def _run_file(self, job, runner, source, title, identify_speakers, num_speakers, model,
-                  cleanup):
+                  cleanup, engine):
         try:
             segments = runner(source, model=model, identify_speakers=identify_speakers,
-                              num_speakers=num_speakers, progress=job.report)
+                              num_speakers=num_speakers, progress=job.report, engine=engine)
             record = self.store.save(title, segments, labeled=identify_speakers, kind="file",
-                                     source=source if pipeline.is_url(source) else None)
+                                     source=source if pipeline.is_url(source) else None,
+                                     engine=engine)
         except Exception as e:  # noqa: BLE001
             self._fail(job, e)
             return
@@ -331,17 +332,24 @@ def check_model(model: str) -> None:
                                  f"{', '.join(pipeline.MODEL_REPOS)}.")
 
 
+FROM_CONFIG = object()  # create_app's default ElevenLabs client: built from .env
+
+
 def create_app(*, recorder_bin: Path | None = None, recordings_dir: Path | None = None,
                transcripts_dir: Path | None = None, call_runner=None, file_runner=None,
                allowed_hosts: set | None = None, extra_origins: set | None = None,
-               serve_frontend: bool = True, trash_dir: Path | None = None) -> FastAPI:
-    """Build the API. Arguments default to config; tests pass fakes."""
+               serve_frontend: bool = True, trash_dir: Path | None = None,
+               elevenlabs_client=FROM_CONFIG) -> FastAPI:
+    """Build the API. Arguments default to config; tests pass fakes.
+    elevenlabs_client=None turns the ElevenLabs engine off."""
     studio = Studio(recorder_bin or config.RECORDER_BIN,
                     recordings_dir or config.RECORDINGS_DIR,
                     TranscriptStore(transcripts_dir or config.TRANSCRIPTS_DIR))
     trash_dir = trash_dir or TRASH
     call_runner = call_runner or calls.transcribe_call
     file_runner = file_runner or pipeline.transcribe_source
+    if elevenlabs_client is FROM_CONFIG:
+        elevenlabs_client = elevenlabs.default_client()
 
     @asynccontextmanager
     async def lifespan(app):
@@ -359,6 +367,10 @@ def create_app(*, recorder_bin: Path | None = None, recordings_dir: Path | None 
     async def recorder_error(request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=400)
 
+    @app.exception_handler(elevenlabs.BudgetExceeded)
+    async def over_budget(request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=409)
+
     @app.exception_handler(pipeline.PipelineError)
     async def pipeline_error(request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=400)
@@ -372,7 +384,17 @@ def create_app(*, recorder_bin: Path | None = None, recordings_dir: Path | None 
     def get_config():
         return {"models": list(pipeline.MODEL_REPOS), "default_model": "large-v3",
                 "my_name": config.MY_NAME, "hf_token": bool(os.environ.get("HF_TOKEN")),
-                "default_session_name": default_session_name()}
+                "default_session_name": default_session_name(),
+                "elevenlabs": elevenlabs_client is not None}
+
+    def require_elevenlabs():
+        if elevenlabs_client is None:
+            raise HTTPException(400, elevenlabs.NOT_SET_UP)
+        return elevenlabs_client
+
+    @app.get("/api/elevenlabs/usage")
+    def elevenlabs_usage():
+        return require_elevenlabs().usage()
 
     @app.get("/api/apps")
     def get_apps():
@@ -419,16 +441,23 @@ def create_app(*, recorder_bin: Path | None = None, recordings_dir: Path | None 
     @app.post("/api/files/transcribe", status_code=202)
     def transcribe_file(file: UploadFile | None = File(None), url: str = Form(""),
                         name: str = Form(""), identify_speakers: str = Form("true"),
-                        num_speakers: int | None = Form(None), model: str = Form("large-v3")):
+                        num_speakers: int | None = Form(None), model: str = Form("large-v3"),
+                        engine: str = Form("local")):
         # Parsed by hand: FastAPI reads a missing bool form field as False.
         identify_speakers = identify_speakers.strip().lower() in ("true", "1", "on", "yes")
-        check_model(model)
+        engine = engine.strip().lower() or "local"
+        if engine not in pipeline.ENGINES:
+            raise HTTPException(400, f"Unknown engine '{engine}'. Choose one of: "
+                                     f"{', '.join(pipeline.ENGINES)}.")
+        client = require_elevenlabs() if engine == "elevenlabs" else None
+        if not client:
+            check_model(model)
         url = url.strip()
         if not url and file is None:
             raise HTTPException(400, "Upload an audio file or paste an audio URL first.")
         if url and not pipeline.is_url(url):
             raise HTTPException(400, "The URL must start with http:// or https://.")
-        if identify_speakers:
+        if identify_speakers and not client:
             pipeline.require_hf_token()
         if num_speakers is not None and num_speakers < 1:
             num_speakers = None
@@ -443,9 +472,17 @@ def create_app(*, recorder_bin: Path | None = None, recordings_dir: Path | None 
             with dest.open("wb") as out:
                 shutil.copyfileobj(file.file, out)
             source = str(dest)
+            if client:
+                # Refuse a file that won't fit before a job starts. A link is
+                # checked inside the job, once it's downloaded.
+                try:
+                    client.check_file(dest)
+                except Exception:
+                    shutil.rmtree(cleanup, ignore_errors=True)
+                    raise
         title = name.strip() or pipeline.source_name(url or (file.filename or "upload"))
         job = studio.transcribe_file(source, title, identify_speakers, num_speakers, model,
-                                     file_runner, cleanup=cleanup)
+                                     file_runner, cleanup=cleanup, engine=engine)
         return job.as_dict()
 
     @app.get("/api/jobs/{job_id}")

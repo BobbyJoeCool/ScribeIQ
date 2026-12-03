@@ -108,3 +108,19 @@ Fixed with Bob's go-ahead, in a separate PR (#3) released as v1.0.2. This work i
 - The Swift helper has no automated tests (**Bob decides** about an XCTest target).
 - `app.py` (the pywebview launcher) has no tests.
 - `tests/test_scribeiq.py` prints 8 `ResourceWarning`s for unclosed recorder pipes. These were there before this work.
+
+## ElevenLabs engine (#7)
+
+Automated tests never call ElevenLabs. `tests/test_elevenlabs.py` covers the client with HTTP stubbed (word grouping, speaker labels, budget math, every error path); `tests/test_pipeline.py`, `tests/test_transcripts.py`, `tests/test_config.py` and `tests/test_api.py` cover the engine option, the saved `engine` field, the settings and the 409 refusal; `FileTab.test.tsx` and `HistoryTab.test.tsx` cover the picker, the time-left line, the over-budget message and the History label; `frontend/e2e/elevenlabs.spec.ts` runs against the E2E server's fake ElevenLabs client (`tests/e2e_server.py`).
+
+### Manual check with the real API (Bob)
+
+Uses real credits: about 1.5 hours of the month's allowance in all.
+
+1. With `ELEVENLABS_API_KEY` in `.env`, run `python app.py` and open **Transcribe a file**. The **Engine** picker shows, and picking ElevenLabs shows the time left and the reset date. Compare it with the usage shown on elevenlabs.io.
+2. Transcribe a short clip (1–2 minutes, two speakers) with ElevenLabs. Check that the text reads well, speakers are labeled Speaker 1 / Speaker 2, renaming works, and History shows "ElevenLabs".
+3. The time left drops by about the clip's length.
+4. Paste a direct episode link with ElevenLabs picked. It downloads, checks credits, then uploads.
+5. Run one full WFM episode: `python3 DevNotes/WFM/transcribe_all.py --episodes <n> --engine elevenlabs` (move any existing `WFM-EP<n>.txt` aside first). Compare it with the local transcript: accuracy, speaker turns, and whether `/process` reads it unchanged.
+6. Temporarily set `SCRIBEIQ_ELEVENLABS_RESERVE_MINUTES` higher than the time left and restart. A file is refused with the credits message and **Use Local instead**, and nothing is uploaded (usage on elevenlabs.io doesn't change). Remove the setting afterwards.
+7. Temporarily change one character of the key and restart. Picking ElevenLabs says the key was refused; transcribing shows the same message. Restore the key.

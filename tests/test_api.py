@@ -18,6 +18,7 @@ from unittest import mock
 warnings.filterwarnings("ignore", message="Using `httpx`")
 from fastapi.testclient import TestClient  # noqa: E402
 
+from scribeiq import elevenlabs  # noqa: E402
 from scribeiq.api import create_app  # noqa: E402
 from scribeiq.transcripts import TranscriptStore  # noqa: E402
 
@@ -33,9 +34,33 @@ def fake_call(me_wav, them_wav, *, my_name, their_count, model, session_path, pr
             {"start": 6.0, "end": 8.0, "text": "Back again.", "speaker": "Them"}]
 
 
-def fake_file(source, *, model, identify_speakers, num_speakers, progress):
-    seg = {"start": 0.0, "end": 3.0, "text": f"From {Path(source).name}."}
+def fake_file(source, *, model, identify_speakers, num_speakers, progress, engine="local"):
+    seg = {"start": 0.0, "end": 3.0, "text": f"From {Path(source).name} by {engine}."}
     return [{**seg, "speaker": "Speaker 1"}] if identify_speakers else [seg]
+
+
+class FakeElevenLabs(elevenlabs.Client):
+    """The real budget math, with usage fixed and file lengths taken from the
+    name ("long" files are five hours, others one minute). No network."""
+
+    def __init__(self, used=3000, limit=10000):
+        super().__init__("fake-key", credits_per_minute=40, reserve_minutes=5)
+        self.used, self.limit = used, limit
+        self.checked = []
+
+    def _request(self, method, path, **kwargs):
+        if path == "/user/subscription":
+            return {"character_count": 0, "character_limit": self.limit,
+                    "next_character_count_reset_unix": 1798416000}
+        if path == "/usage/character-stats":
+            return {"usage": {"STT": [self.used]}}
+        raise AssertionError(f"unexpected request {method} {path}")
+
+    def check_file(self, path):
+        self.checked.append(Path(path).name)
+        seconds = 5 * 3600 if "long" in Path(path).name else 60
+        self.check_budget(seconds)
+        return seconds
 
 
 def wait_for_job(client, job_id, timeout=5.0):
@@ -50,6 +75,7 @@ def wait_for_job(client, job_id, timeout=5.0):
 
 class ApiTestCase(unittest.TestCase):
     call_runner = staticmethod(fake_call)
+    elevenlabs_client = None  # off unless a test case turns it on
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -60,7 +86,7 @@ class ApiTestCase(unittest.TestCase):
                               trash_dir=self.trash,
                               transcripts_dir=self.transcripts, call_runner=self.call_runner,
                               file_runner=fake_file, allowed_hosts={"testserver"},
-                              serve_frontend=False)
+                              serve_frontend=False, elevenlabs_client=self.elevenlabs_client)
         self.client = TestClient(self.app)
         self.client.__enter__()
 
@@ -223,7 +249,8 @@ class FileTests(ApiTestCase):
         transcript = self.client.get(f"/api/transcripts/{job['transcript_id']}").json()
         self.assertEqual(transcript["title"], "talk")
         self.assertFalse(transcript["labeled"])
-        self.assertEqual(transcript["segments"][0]["text"], "From talk.m4a.")
+        self.assertEqual(transcript["segments"][0]["text"], "From talk.m4a by local.")
+        self.assertEqual(transcript["engine"], "local")
 
     def test_url_with_speakers_and_name(self):
         with mock.patch.dict(os.environ, {"HF_TOKEN": "x"}):
@@ -238,6 +265,75 @@ class FileTests(ApiTestCase):
     def test_nothing_to_transcribe(self):
         r = self.post("/api/files/transcribe", data={"identify_speakers": "false"})
         self.assertEqual(r.status_code, 400)
+
+    def test_unknown_engine_is_rejected(self):
+        r = self.post("/api/files/transcribe", files={"file": ("a.m4a", b"x", "audio/mp4")},
+                      data={"identify_speakers": "false", "engine": "cloud"})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("Unknown engine 'cloud'", r.json()["detail"])
+
+
+class ElevenLabsOffTests(ApiTestCase):
+    def test_config_says_unavailable(self):
+        self.assertFalse(self.client.get("/api/config").json()["elevenlabs"])
+
+    def test_usage_and_transcription_are_refused(self):
+        r = self.client.get("/api/elevenlabs/usage")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("ELEVENLABS_API_KEY", r.json()["detail"])
+        r = self.post("/api/files/transcribe", files={"file": ("a.m4a", b"x", "audio/mp4")},
+                      data={"engine": "elevenlabs"})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("ELEVENLABS_API_KEY", r.json()["detail"])
+        self.assertIsNone(self.app.state.studio.job, "no job starts")
+
+
+class ElevenLabsTests(ApiTestCase):
+    def setUp(self):
+        self.elevenlabs_client = FakeElevenLabs()
+        super().setUp()
+
+    def test_config_says_available(self):
+        self.assertTrue(self.client.get("/api/config").json()["elevenlabs"])
+
+    def test_usage(self):
+        usage = self.client.get("/api/elevenlabs/usage").json()
+        self.assertEqual(usage["remaining"], 7000)
+        self.assertEqual(usage["reserve"], 200)
+        self.assertEqual(usage["available"], 6800)
+        self.assertEqual(usage["available_minutes"], 170.0)
+
+    def test_upload_runs_with_elevenlabs_and_needs_no_hf_token(self):
+        with mock.patch.dict(os.environ, {"HF_TOKEN": ""}):
+            r = self.post("/api/files/transcribe",
+                          files={"file": ("ep.mp3", b"audio", "audio/mpeg")},
+                          data={"engine": "elevenlabs", "num_speakers": "3",
+                                "model": "ignored-for-elevenlabs"})
+        self.assertEqual(r.status_code, 202, r.text)
+        self.assertEqual(self.elevenlabs_client.checked, ["ep.mp3"])
+        job = wait_for_job(self.client, r.json()["id"])
+        transcript = self.client.get(f"/api/transcripts/{job['transcript_id']}").json()
+        self.assertEqual(transcript["engine"], "elevenlabs")
+        self.assertEqual(transcript["segments"][0]["text"], "From ep.mp3 by elevenlabs.")
+        listed = self.client.get("/api/transcripts").json()
+        self.assertEqual(listed[0]["engine"], "elevenlabs")
+
+    def test_file_that_wont_fit_is_refused_with_409_before_any_job(self):
+        r = self.post("/api/files/transcribe",
+                      files={"file": ("long.mp3", b"audio", "audio/mpeg")},
+                      data={"engine": "elevenlabs"})
+        self.assertEqual(r.status_code, 409, r.text)
+        self.assertIn("needs about 12,000 ElevenLabs credits", r.json()["detail"])
+        self.assertIn("only 6,800 are left", r.json()["detail"])
+        self.assertIsNone(self.app.state.studio.job)
+        leftovers = list(Path(tempfile.gettempdir()).glob("scribeiq_upload_*/long.mp3"))
+        self.assertEqual(leftovers, [], "the refused upload is deleted")
+
+    def test_link_is_checked_inside_the_job_not_up_front(self):
+        r = self.post("/api/files/transcribe",
+                      data={"url": "https://example.com/long.mp3", "engine": "elevenlabs"})
+        self.assertEqual(r.status_code, 202, r.text)
+        self.assertEqual(self.elevenlabs_client.checked, [])
 
 
 class TranscriptTests(ApiTestCase):

@@ -48,6 +48,7 @@ export default function HistoryTab() {
                     new Date(t.created).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }),
                     formatDuration(t.duration),
                     t.kind === "call" ? "Call" : t.kind === "file" ? "File" : "Text only",
+                    t.engine === "elevenlabs" ? "ElevenLabs" : "",
                   ]
                     .filter(Boolean)
                     .join(" · ")}

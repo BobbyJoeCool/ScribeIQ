@@ -1,15 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
-import { openApp, openTab, transcriptView } from "./helpers";
-
-/** Drop a small fake audio file on the drop zone, as a user dragging it from Finder. */
-async function pickFile(page: Page, name: string) {
-  const dataTransfer = await page.evaluateHandle((fileName) => {
-    const dt = new DataTransfer();
-    dt.items.add(new File(["fake audio bytes"], fileName, { type: "audio/mp4" }));
-    return dt;
-  }, name);
-  await page.getByRole("button", { name: /Drop an audio file|click or drop to replace/ }).dispatchEvent("drop", { dataTransfer });
-}
+import { expect, test } from "@playwright/test";
+import { openApp, openTab, pickFile, transcriptView } from "./helpers";
 
 test.beforeEach(async ({ page }) => {
   await openApp(page);

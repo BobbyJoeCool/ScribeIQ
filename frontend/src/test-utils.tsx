@@ -73,6 +73,7 @@ export const settings: Settings = {
   my_name: "Me",
   hf_token: true,
   default_session_name: "2026-11-18_0930",
+  elevenlabs: false,
 };
 
 const BUTTONS: Record<Snapshot["state"], Snapshot["buttons"]> = {

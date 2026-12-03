@@ -1,8 +1,10 @@
 """Core transcription pipeline: audio in, timestamped (and optionally
-speaker-labeled) text out. Runs entirely on-device.
+speaker-labeled) text out. Runs on-device by default.
 
 - Transcription: MLX Whisper (Metal-accelerated on Apple Silicon).
 - Speaker identification: pyannote.audio (needs a free Hugging Face token).
+- Optional: engine="elevenlabs" sends a file to ElevenLabs' cloud speech-to-text
+  instead (see elevenlabs.py).
 
 Models are loaded one at a time and released between steps, so a long file
 never holds Whisper and pyannote in memory together.
@@ -157,6 +159,26 @@ def prepare_audio(url_or_path: str) -> Path:
         raise PipelineError(f"Couldn't read {raw.name} as audio "
                             f"({ffmpeg_reason(e.stderr, e.returncode)}).") from None
     return Path(tmp)
+
+
+def audio_duration(path: Path) -> float:
+    """Length of an audio (or video) file in seconds, read with ffprobe."""
+    path = Path(path)
+    if not shutil.which("ffprobe"):
+        raise PipelineError("ffprobe not found. Install it with: brew install ffmpeg")
+    try:
+        result = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
+            check=True, capture_output=True, text=True,
+        )
+        return float(result.stdout.strip())
+    except subprocess.CalledProcessError as e:
+        raise PipelineError(f"Couldn't read {path.name} as audio "
+                            f"({ffmpeg_reason(e.stderr, e.returncode)}).") from None
+    except ValueError:
+        raise PipelineError(f"Couldn't tell how long {path.name} is; "
+                            "it may not be an audio file.") from None
 
 
 def ffmpeg_reason(stderr: str | None, returncode: int) -> str:
@@ -326,14 +348,26 @@ def unique_path(folder: Path, name: str, suffix: str) -> Path:
     return path
 
 
+ENGINES = ("local", "elevenlabs")
+
+
 def transcribe_source(source: str, *, model: str = "large-v3", identify_speakers: bool = True,
-                      num_speakers: int | None = None, progress=None) -> list:
+                      num_speakers: int | None = None, progress=None,
+                      engine: str = "local") -> list:
     """Transcribe one audio file or URL. With identify_speakers, segments carry
     Speaker 1, Speaker 2, ... labels; otherwise they have no "speaker" key.
-    The downloaded copy of a URL is deleted afterwards."""
+    The downloaded copy of a URL is deleted afterwards.
+
+    engine "local" runs Whisper (and pyannote) on this Mac; "elevenlabs" sends
+    the file to ElevenLabs instead (see elevenlabs.py), and model is ignored."""
     import gc
 
     progress = progress or (lambda fraction, desc: None)
+    if engine == "elevenlabs":
+        return transcribe_with_elevenlabs(source, identify_speakers=identify_speakers,
+                                          num_speakers=num_speakers, progress=progress)
+    if engine != "local":
+        raise PipelineError(f"Unknown engine '{engine}'. Choose one of: {', '.join(ENGINES)}.")
     if identify_speakers:
         require_hf_token()  # fail before the slow part, not after
     progress(0.05, "Preparing audio...")
@@ -348,5 +382,30 @@ def transcribe_source(source: str, *, model: str = "large-v3", identify_speakers
             segments = friendly_speaker_names(assign_speakers(segments, turns))
     finally:
         wav.unlink(missing_ok=True)
+    clear_cached_audio(source)
+    return segments
+
+
+def transcribe_with_elevenlabs(source: str, *, identify_speakers: bool = True,
+                               num_speakers: int | None = None, progress=None,
+                               client=None) -> list:
+    """The ElevenLabs path of transcribe_source: check the month's credits,
+    upload the original file (no WAV conversion), and name the speakers."""
+    from . import elevenlabs
+
+    progress = progress or (lambda fraction, desc: None)
+    client = client or elevenlabs.default_client()
+    if client is None:
+        raise PipelineError(elevenlabs.NOT_SET_UP)
+    progress(0.05, "Preparing audio...")
+    raw = fetch_url(source) if is_url(source) else Path(source).expanduser()
+    if not raw.exists():
+        raise PipelineError(f"File not found: {raw}")
+    progress(0.10, "Checking ElevenLabs credits...")
+    client.check_file(raw)
+    progress(0.20, "Transcribing with ElevenLabs (this can take a few minutes)...")
+    segments = client.transcribe(raw, diarize=identify_speakers, num_speakers=num_speakers)
+    if identify_speakers:
+        segments = friendly_speaker_names(segments)
     clear_cached_audio(source)
     return segments

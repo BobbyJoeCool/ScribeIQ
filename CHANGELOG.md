@@ -4,6 +4,24 @@ All notable changes to ScribeIQ are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/); the version lives in
 `frontend/package.json` and `scribeiq/__init__.py`.
 
+## [1.1.0] - 2026-12-03
+
+### Added
+
+- **Optional ElevenLabs engine for audio files.** With an ElevenLabs API key in
+  `.env`, the **Transcribe a file** tab offers a second engine, "ElevenLabs
+  (high accuracy)", next to local Whisper. It sends that one file to
+  ElevenLabs' Scribe speech-to-text and saves the transcript it returns, with
+  speaker labels and no Hugging Face token needed. Local stays the default, and
+  call recordings always stay on-device.
+- **Free-plan credits are checked before every upload.** Picking ElevenLabs
+  shows the credits left this month (the same numbers as elevenlabs.io), about
+  how much audio time that buys, and when it resets. A file that would
+  use more credits than are left (keeping a 5-minute reserve) is refused before
+  anything is sent, with a **Use Local instead** button.
+- **History labels ElevenLabs transcripts**, and each saved transcript records
+  which engine made it.
+
 ## [1.0.2] - 2026-11-19
 
 ### Fixed

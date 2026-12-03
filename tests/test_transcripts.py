@@ -120,6 +120,31 @@ class RenameTests(StoreTestCase):
             self.store.rename_speakers("nope", {"Speaker 1": "Dave"})
 
 
+class EngineTests(StoreTestCase):
+    def test_engine_is_saved_listed_and_loaded(self):
+        self.save("Cloud", engine="elevenlabs")
+        stored = json.loads((self.folder / "Cloud.json").read_text())
+        self.assertEqual(stored["engine"], "elevenlabs")
+        self.assertEqual(self.store.list()[0]["engine"], "elevenlabs")
+        self.assertEqual(self.store.load("Cloud")["engine"], "elevenlabs")
+
+    def test_engine_defaults_to_local(self):
+        self.assertEqual(self.save()["engine"], "local")
+
+    def test_transcripts_saved_before_engines_count_as_local(self):
+        self.folder.mkdir()
+        (self.folder / "old.json").write_text(json.dumps(
+            {"id": "old", "title": "old", "created": "2026-01-01T00:00:00", "labeled": False,
+             "segments": []}))
+        self.assertEqual(self.store.list()[0]["engine"], "local")
+        self.assertEqual(self.store.load("old")["engine"], "local")
+
+    def test_renaming_speakers_keeps_the_engine(self):
+        self.save("Cloud", engine="elevenlabs")
+        self.store.rename_speakers("Cloud", {"Speaker 1": "Dave"})
+        self.assertEqual(self.store.load("Cloud")["engine"], "elevenlabs")
+
+
 class ReadTests(StoreTestCase):
     def test_list_is_newest_first(self):
         self.folder.mkdir()
@@ -223,7 +248,7 @@ class HelperTests(unittest.TestCase):
                   "segments": call_segments()}
         self.assertEqual(summary(record), {"id": "x", "title": "X",
                                            "created": "2026-01-01T00:00:00", "kind": None,
-                                           "duration": None,
+                                           "duration": None, "engine": "local",
                                            "speakers": ["Bob", "Speaker 1", "Speaker 2"],
                                            "legacy": False})
 
