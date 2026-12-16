@@ -310,9 +310,26 @@ def transcribe_audio(client: Client, source: Path, engine: str, *, diarize: bool
 
 
 def split(audio: Path, work: Path, size: int) -> list:
-    """Cut a compressed file into parts that each fit one upload. Returns [(path, offset)]."""
+    """Cut a compressed file into parts that each fit one upload. Returns [(path, offset)].
+    Parts are sized from the file's average bitrate, then each is checked: one still too
+    big (the bitrate varies along the file) is cut in half again."""
     duration = audio_duration(audio)
     count = math.ceil(size * 1.1 / MAX_UPLOAD)  # 10% margin: bitrate varies along the file
     length = duration / count
-    return [(encode(audio, work / f"part{i}.ogg", start=i * length, length=length), i * length)
-            for i in range(count)]
+    parts = []
+    for i in range(count):
+        parts += _fitting_parts(audio, work, i * length, length, f"part{i}")
+    return parts
+
+
+def _fitting_parts(audio: Path, work: Path, start: float, length: float, name: str) -> list:
+    part = encode(audio, work / f"{name}.ogg", start=start, length=length)
+    if part.stat().st_size <= MAX_UPLOAD:
+        return [(part, start)]
+    if length < 2.0:  # can't happen at 24 kbps; stops a runaway split if it somehow does
+        raise HailIQError("Couldn't cut this audio into parts small enough for HailIQ.",
+                          status=413)
+    part.unlink()
+    half = length / 2
+    return (_fitting_parts(audio, work, start, half, f"{name}a")
+            + _fitting_parts(audio, work, start + half, half, f"{name}b"))

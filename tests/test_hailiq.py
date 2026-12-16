@@ -339,6 +339,27 @@ class TranscribeAudioTests(unittest.TestCase):
         self.assertEqual(starts, sorted(starts))  # each part offset onto the file's clock
         self.assertAlmostEqual(starts[-1], 0.5 + 12 * (count - 1) / count, delta=0.2)
 
+    def test_an_oversized_part_is_cut_again(self):
+        # 2 s of silence then 10 s of noise: the even split by the file's average leaves
+        # the noisy second half over the limit, so it has to be cut again.
+        audio = self.dir / "a.wav"
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                        "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono:d=6",
+                        "-f", "lavfi", "-i", "anoisesrc=r=16000:d=6:a=0.5",
+                        "-filter_complex", "[0:a][1:a]concat=n=2:v=0:a=1[out]",
+                        "-map", "[out]", str(audio)], check=True)
+        compressed = hailiq.encode(audio, self.dir / "c.ogg")
+        size = compressed.stat().st_size
+        work = self.dir / "work"
+        work.mkdir()
+        with mock.patch.object(hailiq, "MAX_UPLOAD", int(size * 0.6)):
+            parts = hailiq.split(compressed, work, size)
+            self.assertGreater(len(parts), 2)  # the even split alone would give 2
+            self.assertTrue(all(p.stat().st_size <= hailiq.MAX_UPLOAD for p, _ in parts))
+        offsets = [o for _, o in parts]
+        self.assertEqual(offsets, sorted(offsets))
+        self.assertEqual(offsets[0], 0.0)
+
     def test_elevenlabs_never_splits(self):
         audio = make_audio(self.dir / "a.wav", [(12, True)])
         client = FakeClient()
