@@ -15,7 +15,7 @@ import wave
 from pathlib import Path
 from unittest import mock
 
-from scribeiq import pipeline
+from scribeiq import hailiq, pipeline
 
 GOLDEN = Path(__file__).with_name("golden")
 
@@ -327,81 +327,98 @@ class TranscribeSourceTests(unittest.TestCase):
             pipeline.transcribe_source("a.wav", engine="cloud")
 
 
-class FakeClient:
-    """Stands in for elevenlabs.Client: records calls, returns raw labels."""
-
-    def __init__(self, fail_budget=False):
-        self.fail_budget = fail_budget
-        self.calls = []
-
-    def check_file(self, path):
-        from scribeiq.elevenlabs import BudgetExceeded
-        self.calls.append(("check_file", path))
-        if self.fail_budget:
-            raise BudgetExceeded("too long")
-        return 60.0
-
-    def transcribe(self, path, *, diarize, num_speakers):
-        self.calls.append(("transcribe", path, diarize, num_speakers))
-        seg = {"start": 0.0, "end": 1.0, "text": "Hi."}
-        return [{**seg, "speaker": "SPEAKER_03"}, {**seg, "speaker": "SPEAKER_01"}] \
-            if diarize else [seg]
-
-
-class ElevenLabsSourceTests(unittest.TestCase):
-    """transcribe_source(engine="elevenlabs") with a fake client: no WAV, no
-    Whisper, no HF_TOKEN, and nothing sent anywhere."""
+class CloudSourceTests(unittest.TestCase):
+    """transcribe_source with a cloud engine: hailiq.transcribe_audio is stubbed, so nothing
+    is encoded or sent, and pyannote is stubbed where Groq needs it."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.audio = Path(self.tmp.name) / "ep.mp3"
         self.audio.write_bytes(b"mp3")
-        self.client = FakeClient()
-        patcher = mock.patch("scribeiq.elevenlabs.default_client", return_value=self.client)
+        self.client = object()
+        self.sent = []
+
+        def fake_transcribe(client, source, engine, *, diarize, num_speakers, progress, step):
+            self.sent.append((client, source, engine, diarize, num_speakers))
+            seg = {"start": 0.0, "end": 1.0, "text": "Hi."}
+            segments = ([{**seg, "speaker": "SPEAKER_03"},
+                         {**seg, "start": 1.0, "end": 2.0, "speaker": "SPEAKER_01"}]
+                        if diarize else [seg, {**seg, "start": 1.0, "end": 2.0}])
+            return hailiq.Reply(segments, f"{engine}-model")
+
+        patcher = mock.patch.object(hailiq, "transcribe_audio", side_effect=fake_transcribe)
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def test_uploads_the_original_file_and_names_speakers(self):
-        steps = []
+    def run_source(self, source=None, **kwargs):
+        return pipeline.transcribe_source(source or str(self.audio), client=self.client,
+                                          **kwargs)
+
+    def test_elevenlabs_labels_its_own_speakers(self):
         with mock.patch.dict(os.environ, {"HF_TOKEN": ""}), \
                 mock.patch.object(pipeline, "prepare_audio") as prepare:
-            segments = pipeline.transcribe_source(str(self.audio), engine="elevenlabs",
-                                                  num_speakers=3,
-                                                  progress=lambda f, s: steps.append(s))
-        prepare.assert_not_called()
-        self.assertEqual(self.client.calls, [("check_file", self.audio),
-                                             ("transcribe", self.audio, True, 3)])
-        self.assertEqual([s["speaker"] for s in segments], ["Speaker 1", "Speaker 2"])
-        self.assertEqual(steps[1], "Checking ElevenLabs credits...")
+            result = self.run_source(engine="elevenlabs", num_speakers=3)
+        prepare.assert_not_called()  # no WAV, no pyannote
+        self.assertEqual(self.sent, [(self.client, self.audio, "elevenlabs", True, 3)])
+        self.assertIsInstance(result, pipeline.Result)
+        self.assertEqual(result.model, "elevenlabs-model")
+        self.assertEqual([s["speaker"] for s in result.segments], ["Speaker 1", "Speaker 2"])
 
-    def test_without_speakers(self):
-        segments = pipeline.transcribe_source(str(self.audio), engine="elevenlabs",
-                                              identify_speakers=False)
-        self.assertEqual(segments, [{"start": 0.0, "end": 1.0, "text": "Hi."}])
+    def test_groq_speakers_come_from_pyannote_on_this_mac(self):
+        wav = Path(self.tmp.name) / "ep.wav"
+        wav.write_bytes(b"wav")
+        turns = [{"start": 0.0, "end": 1.0, "speaker": "SPEAKER_00"},
+                 {"start": 1.0, "end": 2.0, "speaker": "SPEAKER_01"}]
+        with mock.patch.dict(os.environ, {"HF_TOKEN": "hf"}), \
+                mock.patch.object(pipeline, "prepare_audio", return_value=wav), \
+                mock.patch.object(pipeline, "diarize", return_value=turns) as diarize:
+            result = self.run_source(engine="groq", num_speakers=2)
+        self.assertEqual(self.sent[0][2:], ("groq", False, 2))  # Groq is never asked to diarize
+        diarize.assert_called_once_with(wav, 2)
+        self.assertFalse(wav.exists())  # the WAV for pyannote is cleaned up
+        self.assertEqual([s["speaker"] for s in result.segments], ["Speaker 1", "Speaker 2"])
+        self.assertEqual(result.model, "groq-model")
 
-    def test_over_budget_stops_before_upload(self):
-        self.client.fail_budget = True
-        with self.assertRaisesRegex(pipeline.PipelineError, "too long"):
-            pipeline.transcribe_source(str(self.audio), engine="elevenlabs")
-        self.assertEqual([c[0] for c in self.client.calls], ["check_file"])
+    def test_groq_with_speakers_needs_the_hf_token_before_uploading(self):
+        with mock.patch.dict(os.environ, {"HF_TOKEN": ""}):
+            with self.assertRaisesRegex(pipeline.PipelineError, "HF_TOKEN"):
+                self.run_source(engine="groq")
+        self.assertEqual(self.sent, [])
 
-    def test_link_is_downloaded_then_checked_and_the_copy_deleted(self):
+    def test_without_speakers_no_labels_and_no_token_needed(self):
+        with mock.patch.dict(os.environ, {"HF_TOKEN": ""}):
+            for engine in ("groq", "elevenlabs"):
+                result = self.run_source(engine=engine, identify_speakers=False)
+                self.assertTrue(all("speaker" not in s for s in result.segments))
+        self.assertEqual([c[3] for c in self.sent], [False, False])
+
+    def test_link_is_downloaded_then_the_copy_deleted(self):
         url = "https://example.com/ep.mp3"
         with mock.patch.object(pipeline, "fetch_url", return_value=self.audio), \
                 mock.patch.object(pipeline, "clear_cached_audio") as clear:
-            pipeline.transcribe_source(url, engine="elevenlabs")
-        self.assertEqual(self.client.calls[0], ("check_file", self.audio))
+            self.run_source(url, engine="elevenlabs")
+        self.assertEqual(self.sent[0][1], self.audio)
         clear.assert_called_once_with(url)
 
     def test_missing_file(self):
         with self.assertRaisesRegex(pipeline.PipelineError, "File not found"):
-            pipeline.transcribe_source(str(self.audio) + ".nope", engine="elevenlabs")
+            self.run_source(str(self.audio) + ".nope", engine="elevenlabs")
 
     def test_not_set_up(self):
-        with mock.patch("scribeiq.elevenlabs.default_client", return_value=None):
-            with self.assertRaisesRegex(pipeline.PipelineError, "ELEVENLABS_API_KEY"):
-                pipeline.transcribe_source(str(self.audio), engine="elevenlabs")
+        with mock.patch.object(hailiq, "default_client", return_value=None):
+            with self.assertRaisesRegex(pipeline.PipelineError, "HAILIQ_KEY"):
+                pipeline.transcribe_source(str(self.audio), engine="groq")
+
+    def test_unknown_engine(self):
+        with self.assertRaisesRegex(pipeline.PipelineError, "Unknown engine 'openai'"):
+            self.run_source(engine="openai")
+
+    def test_unpack(self):
+        segs = [{"start": 0.0, "end": 1.0, "text": "Hi."}]
+        self.assertEqual(pipeline.unpack(segs, "turbo"), (segs, "turbo"))
+        self.assertEqual(pipeline.unpack(pipeline.Result(segs, "scribe_v3"), "turbo"),
+                         (segs, "scribe_v3"))
 
 
 if __name__ == "__main__":

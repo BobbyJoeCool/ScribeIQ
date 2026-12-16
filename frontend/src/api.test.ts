@@ -35,10 +35,16 @@ describe("api calls", () => {
     expect(spy.mock.calls[0][1]?.headers).toEqual({ "Content-Type": "application/json" });
   });
 
+  it("finish sends the engine", async () => {
+    const spy = mockFetch({ "POST /api/session/finish": {} });
+    await api.finish("Bob", 1, "turbo", "elevenlabs");
+    expect(JSON.parse(String(lastCall(spy).body)).engine).toBe("elevenlabs");
+  });
+
   it("finish posts my name, their count and the model", async () => {
     const spy = mockFetch({ "POST /api/session/finish": {} });
     await api.finish("Bob", 3, "turbo");
-    expect(JSON.parse(String(lastCall(spy).body))).toEqual({ my_name: "Bob", their_count: 3, model: "turbo" });
+    expect(JSON.parse(String(lastCall(spy).body))).toEqual({ my_name: "Bob", their_count: 3, model: "turbo", engine: "local" });
   });
 
   it("renameSpeakers patches the mapping", async () => {
@@ -75,11 +81,11 @@ describe("api errors", () => {
   });
 
   it("keeps the HTTP status so callers can tell a refusal apart", async () => {
-    fail(409, JSON.stringify({ detail: "Too long for this month" }));
-    const error = await api.elevenlabsUsage().catch((e) => e);
+    fail(400, JSON.stringify({ detail: "The cloud engines need HailIQ." }));
+    const error = await api.finish("", 1, "turbo", "groq").catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ApiError);
-    expect(error.status).toBe(409);
-    expect(error.message).toBe("Too long for this month");
+    expect((error as ApiError).status).toBe(400);
+    expect((error as ApiError).message).toBe("The cloud engines need HailIQ.");
   });
 
   it("uses the first validation message", async () => {

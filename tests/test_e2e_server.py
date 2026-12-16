@@ -30,12 +30,12 @@ class EnableTests(unittest.TestCase):
         e2e_server.require_enabled({"SCRIBEIQ_E2E": "1"})
 
     def test_real_app_never_uses_the_fakes(self):
-        from scribeiq import api, calls, elevenlabs, pipeline
+        from scribeiq import api, calls, hailiq, pipeline
         app = api.create_app(serve_frontend=False)
         self.assertNotEqual(app.state.studio.recorder_bin, e2e_server.FAKE_RECORDER)
         self.assertIsNot(calls.transcribe_call, e2e_server.stub_call)
         self.assertIsNot(pipeline.transcribe_source, e2e_server.stub_file)
-        self.assertNotIsInstance(elevenlabs.default_client(), e2e_server.FakeElevenLabs)
+        self.assertNotIsInstance(hailiq.default_client(), e2e_server.FakeHailIQ)
 
 
 class StubAppTests(unittest.TestCase):
@@ -89,24 +89,45 @@ class StubAppTests(unittest.TestCase):
         self.assertEqual(job["status"], "failed")
         self.assertIn("Couldn't read bad.m4a as audio", job["error"])
 
-    def test_fake_elevenlabs(self):
-        self.assertTrue(self.client.get("/api/config").json()["elevenlabs"])
-        self.assertEqual(self.client.get("/api/elevenlabs/usage").json()["available_minutes"],
-                         170.0)
+    def test_cloud_engines_are_offered(self):
+        self.assertEqual(self.client.get("/api/config").json()["engines"],
+                         ["local", "groq", "elevenlabs"])
+
+    def test_cloud_file_records_the_engine_and_model(self):
+        for engine, name, model in (("groq", "Groq", "groq/whisper-large-v3-turbo"),
+                                    ("elevenlabs", "ElevenLabs", "elevenlabs/scribe_v3")):
+            r = self.client.post("/api/files/transcribe",
+                                 files={"file": ("ep.mp3", b"x", "audio/mpeg")},
+                                 data={"engine": engine})
+            job = self.wait(r.json()["id"])
+            transcript = self.client.get(f"/api/transcripts/{job['transcript_id']}").json()
+            self.assertEqual((transcript["engine"], transcript["model"]), (engine, model))
+            self.assertEqual(transcript["segments"][0]["text"], f"Welcome to ep.mp3, via {name}.")
+
+    def test_out_of_credits_offers_local(self):
         r = self.client.post("/api/files/transcribe",
-                             files={"file": ("ep.mp3", b"x", "audio/mpeg")},
+                             files={"file": ("nocredits.mp3", b"x", "audio/mpeg")},
                              data={"engine": "elevenlabs"})
         job = self.wait(r.json()["id"])
-        transcript = self.client.get(f"/api/transcripts/{job['transcript_id']}").json()
-        self.assertEqual(transcript["engine"], "elevenlabs")
-        self.assertEqual(transcript["segments"][0]["text"], "Welcome to ep.mp3, via ElevenLabs.")
+        self.assertEqual(job["status"], "failed")
+        self.assertIn("ElevenLabs has 120 credits left", job["error"])
+        self.assertTrue(job["offer_local"])
 
-    def test_fake_elevenlabs_refuses_a_long_file(self):
+    def test_hailiq_down_on_a_call_offers_local(self):
+        self.client.post("/api/session/record", json={"name": "call", "app": "us.zoom.xos"})
+        self.client.post("/api/session/stop")
+        job = self.client.post("/api/session/finish",
+                               json={"my_name": "Offline Bob", "engine": "groq"}).json()
+        job = self.wait(job["id"])
+        self.assertEqual(job["status"], "failed")
+        self.assertIn("Couldn't reach HailIQ", job["error"])
+        self.assertTrue(job["offer_local"])
+
+    def test_local_failure_does_not_offer_local(self):
         r = self.client.post("/api/files/transcribe",
-                             files={"file": ("long.mp3", b"x", "audio/mpeg")},
-                             data={"engine": "elevenlabs"})
-        self.assertEqual(r.status_code, 409)
-        self.assertIn("ElevenLabs credits", r.json()["detail"])
+                             files={"file": ("bad.m4a", b"x", "audio/mp4")},
+                             data={"identify_speakers": "false"})
+        self.assertFalse(self.wait(r.json()["id"])["offer_local"])
 
 
 class FakeTokenTests(unittest.TestCase):
@@ -124,6 +145,13 @@ class FakeTokenTests(unittest.TestCase):
                                 files={"file": ("talk.m4a", b"x", "audio/mp4")},
                                 data={"identify_speakers": "true"})
                 self.assertEqual(r.status_code, 202, r.text)
+
+
+    def test_ignores_an_old_elevenlabs_key_in_env(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {}), \
+                mock.patch("scribeiq.config.LEGACY_ELEVENLABS_KEY", True):
+            client = TestClient(e2e_server.build_app(Path(tmp)), base_url="http://127.0.0.1")
+            self.assertFalse(client.get("/api/config").json()["legacy_elevenlabs_key"])
 
 
 if __name__ == "__main__":

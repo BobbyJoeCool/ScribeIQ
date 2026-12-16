@@ -249,7 +249,7 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(summary(record), {"id": "x", "title": "X",
                                            "created": "2026-01-01T00:00:00", "kind": None,
                                            "duration": None, "engine": "local",
-                                           "speakers": ["Bob", "Speaker 1", "Speaker 2"],
+                                           "model": None, "speakers": ["Bob", "Speaker 1", "Speaker 2"],
                                            "legacy": False})
 
     def test_render_labeled(self):

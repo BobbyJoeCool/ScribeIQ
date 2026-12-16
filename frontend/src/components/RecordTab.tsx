@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, formatClock, type AppChoice, type Settings } from "../api";
 import { useLive } from "../live";
 import { useAction, useToast } from "../toasts";
+import EnginePicker, { OfferLocal, useEngine } from "./EnginePicker";
 import LevelMeter from "./LevelMeter";
 import Progress from "./Progress";
 import RecordControls from "./RecordControls";
@@ -20,6 +21,8 @@ export default function RecordTab({ settings }: { settings: Settings | null }) {
   const [myName, setMyName] = useState("");
   const [theirCount, setTheirCount] = useState(1);
   const [model, setModel] = useState("large-v3");
+  const [engine, setEngine] = useEngine(settings);
+  const [cloudFailure, setCloudFailure] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
 
   // Fill defaults once settings arrive.
@@ -51,7 +54,9 @@ export default function RecordTab({ settings }: { settings: Settings | null }) {
   useEffect(() => {
     if (job?.kind === "call" && job.status === "failed" && reportedJob.current !== job.id) {
       reportedJob.current = job.id;
-      toast("error", job.error ?? "Transcription failed.");
+      const message = job.error ?? "Transcription failed.";
+      if (job.offer_local) setCloudFailure(message);
+      else toast("error", message);
     }
   }, [job, toast]);
 
@@ -85,7 +90,8 @@ export default function RecordTab({ settings }: { settings: Settings | null }) {
   const onPauseResume = () => act(snapshot.state === "Paused" ? api.resume : api.pause);
   const onStop = () => act(api.stop);
   const onFinish = async () => {
-    if (await act(() => api.finish(myName, theirCount, model))) {
+    setCloudFailure(null);
+    if (await act(() => api.finish(myName, theirCount, model, engine))) {
       api.session().then(setSnapshot).catch(() => {});
     }
   };
@@ -93,13 +99,20 @@ export default function RecordTab({ settings }: { settings: Settings | null }) {
   const live = state === "Recording" || state === "Paused";
   const locked = live || state === "Processing";
   const callJob = job?.kind === "call" && job.status === "running" ? job : null;
+  const cloudOffered = (settings?.engines.length ?? 1) > 1;
+  const needsToken = engine !== "elevenlabs"; // pyannote on this Mac: Local and Groq
+  const pickEngine = (next: typeof engine) => {
+    setEngine(next);
+    setCloudFailure(null);
+  };
 
   return (
     <div className={layout.page}>
       <header className={layout.header}>
         <h1>Record a call</h1>
         <p className={layout.subtitle}>
-          Your mic and the other side are recorded as two synced tracks, then transcribed on this Mac.
+          Your mic and the other side are recorded as two synced tracks, then transcribed
+          {cloudOffered ? " with the engine you pick." : " on this Mac."}
         </p>
       </header>
 
@@ -146,24 +159,27 @@ export default function RecordTab({ settings }: { settings: Settings | null }) {
               disabled={state === "Processing"}
             />
             {theirCount > 1 && (
-              <span className={`hint ${settings && !settings.hf_token ? "warn" : ""}`}>
-                {settings && !settings.hf_token
+              <span className={`hint ${needsToken && settings && !settings.hf_token ? "warn" : ""}`}>
+                {needsToken && settings && !settings.hf_token
                   ? "More than 1 needs HF_TOKEN in .env (see README)."
                   : "Speakers will be labeled Speaker 1, Speaker 2, …"}
               </span>
             )}
           </label>
-          <label>
-            Whisper model
-            <select value={model} onChange={(e) => setModel(e.target.value)} disabled={state === "Processing"}>
-              {(settings?.models ?? ["large-v3"]).map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              ))}
-            </select>
-          </label>
+          {engine === "local" && (
+            <label>
+              Whisper model
+              <select value={model} onChange={(e) => setModel(e.target.value)} disabled={state === "Processing"}>
+                {(settings?.models ?? ["large-v3"]).map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
         </div>
+        <EnginePicker settings={settings} engine={engine} onChange={pickEngine} disabled={state === "Processing"} />
       </div>
 
       <div className={`card ${styles.deck}`}>
@@ -193,6 +209,9 @@ export default function RecordTab({ settings }: { settings: Settings | null }) {
           </p>
         )}
         {callJob && <Progress job={callJob} />}
+        {cloudFailure && state === "Stopped" && (
+          <OfferLocal message={cloudFailure} onUseLocal={() => pickEngine("local")} />
+        )}
       </div>
 
       {state === "Done" && snapshot.transcript_id && <TranscriptView id={snapshot.transcript_id} />}

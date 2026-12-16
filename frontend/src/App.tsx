@@ -9,6 +9,21 @@ import { useToast } from "./toasts";
 
 type Tab = "record" | "file" | "history";
 
+const LEGACY_KEY = "scribeiq.legacyElevenLabsKeyNotice";
+export const LEGACY_KEY_NOTICE =
+  "ELEVENLABS_API_KEY in .env is no longer used: ElevenLabs now goes through HailIQ, which holds the key. You can delete it from .env.";
+
+/** True when the old-key notice was already shown in this browser; marks it shown. */
+function legacyNoticeShown(): boolean {
+  try {
+    if (localStorage.getItem(LEGACY_KEY)) return true;
+    localStorage.setItem(LEGACY_KEY, "1");
+  } catch {
+    // no storage: show it each time rather than never
+  }
+  return false;
+}
+
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: "record", label: "Record", icon: "●" },
   { id: "file", label: "Transcribe a file", icon: "↥" },
@@ -22,7 +37,13 @@ export default function App() {
   const toast = useToast();
 
   useEffect(() => {
-    api.settings().then(setSettings).catch((e) => toast("error", e.message));
+    api
+      .settings()
+      .then((s) => {
+        setSettings(s);
+        if (s.legacy_elevenlabs_key && !legacyNoticeShown()) toast("info", LEGACY_KEY_NOTICE);
+      })
+      .catch((e) => toast("error", e.message));
   }, [toast]);
 
   // Warn before closing the page while recording or transcribing.

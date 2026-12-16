@@ -1,0 +1,24 @@
+.engine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 16px;
+}
+
+.engine label {
+  min-width: 220px;
+}
+
+.engine :global(.hint) {
+  padding-bottom: 11px;
+}
+
+.offer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
+}

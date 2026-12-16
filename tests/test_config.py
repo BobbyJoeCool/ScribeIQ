@@ -13,8 +13,7 @@ from unittest import mock
 from scribeiq import config
 
 KEYS = ("SCRIBEIQ_HOME", "SCRIBEIQ_RECORDER", "SCRIBEIQ_MY_NAME", "SCRIBEIQ_LANGUAGE",
-        "ELEVENLABS_API_KEY", "SCRIBEIQ_ELEVENLABS_MODEL",
-        "SCRIBEIQ_ELEVENLABS_CREDITS_PER_MINUTE", "SCRIBEIQ_ELEVENLABS_RESERVE_MINUTES")
+        "HAILIQ_URL", "HAILIQ_KEY", "ELEVENLABS_API_KEY")
 
 
 class DotenvTests(unittest.TestCase):
@@ -53,9 +52,8 @@ class DefaultsTests(unittest.TestCase):
             values = {k: getattr(module, k) for k in ("DATA_DIR", "RECORDINGS_DIR",
                                                       "TRANSCRIPTS_DIR", "RECORDER_BIN",
                                                       "MY_NAME", "LANGUAGE",
-                                                      "ELEVENLABS_API_KEY", "ELEVENLABS_MODEL",
-                                                      "ELEVENLABS_CREDITS_PER_MINUTE",
-                                                      "ELEVENLABS_RESERVE_MINUTES")}
+                                                      "HAILIQ_URL", "HAILIQ_KEY",
+                                                      "LEGACY_ELEVENLABS_KEY")}
         importlib.reload(config)
         return values
 
@@ -67,9 +65,8 @@ class DefaultsTests(unittest.TestCase):
         self.assertEqual(v["RECORDER_BIN"],
                          config.PROJECT_ROOT / "recorder" / "bin" / "scribe-recorder")
         self.assertEqual((v["MY_NAME"], v["LANGUAGE"]), ("Me", "en"))
-        self.assertEqual((v["ELEVENLABS_API_KEY"], v["ELEVENLABS_MODEL"]), ("", "scribe_v3"))
-        self.assertEqual((v["ELEVENLABS_CREDITS_PER_MINUTE"],
-                          v["ELEVENLABS_RESERVE_MINUTES"]), (66.7, 5))
+        self.assertEqual((v["HAILIQ_URL"], v["HAILIQ_KEY"]), ("http://voyager:8080/v1", ""))
+        self.assertFalse(v["LEGACY_ELEVENLABS_KEY"])
 
     def test_overrides(self):
         v = self.reload(SCRIBEIQ_HOME="~/Calls", SCRIBEIQ_RECORDER="/opt/rec",
@@ -79,19 +76,17 @@ class DefaultsTests(unittest.TestCase):
         self.assertEqual(v["RECORDER_BIN"], Path("/opt/rec"))
         self.assertEqual((v["MY_NAME"], v["LANGUAGE"]), ("Bob", "es"))
 
-    def test_elevenlabs_overrides(self):
-        v = self.reload(ELEVENLABS_API_KEY=" key ", SCRIBEIQ_ELEVENLABS_MODEL="scribe_v2",
-                        SCRIBEIQ_ELEVENLABS_CREDITS_PER_MINUTE="33.5",
-                        SCRIBEIQ_ELEVENLABS_RESERVE_MINUTES="0")
-        self.assertEqual((v["ELEVENLABS_API_KEY"], v["ELEVENLABS_MODEL"]), ("key", "scribe_v2"))
-        self.assertEqual((v["ELEVENLABS_CREDITS_PER_MINUTE"],
-                          v["ELEVENLABS_RESERVE_MINUTES"]), (33.5, 0))
+    def test_hailiq_overrides(self):
+        v = self.reload(HAILIQ_URL=" http://localhost:8080/v1 ", HAILIQ_KEY=" sk-test ")
+        self.assertEqual((v["HAILIQ_URL"], v["HAILIQ_KEY"]),
+                         ("http://localhost:8080/v1", "sk-test"))
 
-    def test_unreadable_numbers_fall_back_to_defaults(self):
-        v = self.reload(SCRIBEIQ_ELEVENLABS_CREDITS_PER_MINUTE="lots",
-                        SCRIBEIQ_ELEVENLABS_RESERVE_MINUTES="")
-        self.assertEqual((v["ELEVENLABS_CREDITS_PER_MINUTE"],
-                          v["ELEVENLABS_RESERVE_MINUTES"]), (66.7, 5))
+    def test_blank_hailiq_url_falls_back_to_voyager(self):
+        self.assertEqual(self.reload(HAILIQ_URL="  ")["HAILIQ_URL"], "http://voyager:8080/v1")
+
+    def test_old_elevenlabs_key_is_only_noticed(self):
+        self.assertTrue(self.reload(ELEVENLABS_API_KEY="xi-old")["LEGACY_ELEVENLABS_KEY"])
+        self.assertFalse(self.reload(ELEVENLABS_API_KEY="  ")["LEGACY_ELEVENLABS_KEY"])
 
 
 if __name__ == "__main__":

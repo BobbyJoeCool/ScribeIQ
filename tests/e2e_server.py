@@ -17,9 +17,11 @@ Stubs:
 - Transcribing a file returns two speakers (or plain lines without speaker
   identification). A file or link whose name contains "bad" fails the way an
   unreadable file does.
-- ElevenLabs is "set up" with a fake client: usage is fixed, and a file whose
-  name contains "long" is too long for the month's credits. Nothing reaches
-  ElevenLabs.
+- HailIQ is "set up" with a fake client, so the Groq and ElevenLabs engines are
+  offered, but nothing reaches HailIQ: the stubs answer for them. A file (or a
+  call whose "your name" is) containing "nocredits" fails the way HailIQ's 402
+  does; one containing "offline" fails as if HailIQ can't be reached. Both offer
+  "Use Local instead".
 - Two transcripts are saved at startup so History is never empty.
 """
 
@@ -33,7 +35,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from scribeiq import api, calls, elevenlabs, pipeline  # noqa: E402
+from scribeiq import api, calls, config, hailiq, pipeline  # noqa: E402
 from scribeiq.transcripts import TranscriptStore  # noqa: E402
 
 FAKE_RECORDER = Path(__file__).with_name("fake_recorder.py")
@@ -51,24 +53,64 @@ def require_enabled(environ=os.environ) -> None:
                          f"Set {ENABLE_VAR}=1 to run it; for real use run app.py.")
 
 
-def stub_call(me_wav, them_wav, *, my_name, their_count, model, session_path, progress):
-    for fraction, step in ((0.1, "Preparing audio..."), (0.45, f"Transcribing {my_name}..."),
-                           (0.8, "Transcribing the other side...")):
+MODELS = {"groq": "groq/whisper-large-v3-turbo", "elevenlabs": "elevenlabs/scribe_v3"}
+
+
+class FakeHailIQ:
+    """Turns the cloud engines on. The stubs never call it."""
+
+    url = "http://hailiq.e2e/v1"
+
+
+def cloud_failure(name: str, engine: str):
+    """The HailIQ failures the E2E suite checks, picked by a word in the name."""
+    if "nocredits" in name:
+        return hailiq.http_error(_Reply402(), hailiq.NAMES[engine])
+    if "offline" in name:
+        return hailiq.HailIQError(f"Couldn't reach HailIQ at {FakeHailIQ.url} "
+                                  "(ConnectionError). Is it running, and is this Mac on "
+                                  "Tailscale?", offer_local=True)
+    return None
+
+
+class _Reply402:
+    status_code = 402
+
+    @staticmethod
+    def json():
+        return {"error": {"message": "ElevenLabs has 120 credits left this month; this file "
+                                     "needs about 2,000."}}
+
+
+def stub_call(me_wav, them_wav, *, my_name, their_count, model, session_path, progress,
+              engine="local", client=None):
+    via = hailiq.NAMES.get(engine)
+    steps = (((0.05, f"Sending {my_name} to {via}..."), (0.45, "Sending the other side..."))
+             if via else
+             ((0.1, "Preparing audio..."), (0.45, f"Transcribing {my_name}..."),
+              (0.8, "Transcribing the other side...")))
+    for fraction, step in steps:
         progress(fraction, step)
         time.sleep(STEP_DELAY)
+        failure = via and cloud_failure(my_name.lower(), engine)
+        if failure:
+            raise failure
     them = ["Them", "Them"] if their_count == 1 else ["Speaker 1", "Speaker 2"]
     mine = [{"start": 0.0, "end": 0.4, "text": "Hi, can you hear me?", "speaker": my_name}]
     theirs = [{"start": 0.5, "end": 0.9, "text": "Loud and clear.", "speaker": them[0]},
               {"start": 600.0, "end": 602.0, "text": "Let's get started.", "speaker": them[1]}]
     pauses = calls.load_session(session_path).get("pauses", [])
-    return calls.merge_tracks(mine, theirs, calls.pause_markers(pauses))
+    merged = calls.merge_tracks(mine, theirs, calls.pause_markers(pauses))
+    return pipeline.Result(merged, MODELS[engine]) if via else merged
 
 
-def stub_file(source, *, model, identify_speakers, num_speakers, progress, engine="local"):
+def stub_file(source, *, model, identify_speakers, num_speakers, progress, engine="local",
+              client=None):
     name = Path(source).name
-    if engine == "elevenlabs":
-        steps = ((0.05, "Preparing audio..."), (0.1, "Checking ElevenLabs credits..."),
-                 (0.2, "Transcribing with ElevenLabs (this can take a few minutes)..."))
+    via = hailiq.NAMES.get(engine)
+    if via:
+        steps = ((0.05, "Preparing audio..."),
+                 (0.15, f"Transcribing with {via} (this can take a few minutes)..."))
     else:
         steps = ((0.05, "Preparing audio..."), (0.15, f"Transcribing with {model}..."),
                  (0.7, "Identifying speakers..."))
@@ -78,34 +120,15 @@ def stub_file(source, *, model, identify_speakers, num_speakers, progress, engin
         if "bad" in name:
             raise pipeline.PipelineError(f"Couldn't read {name} as audio "
                                          "(Invalid data found when processing input).")
-    welcome = f"Welcome to {name}" + (", via ElevenLabs." if engine == "elevenlabs" else ".")
+        failure = via and cloud_failure(name.lower(), engine)
+        if failure:
+            raise failure
+    welcome = f"Welcome to {name}" + (f", via {via}." if via else ".")
     segments = [{"start": 0.0, "end": 3.0, "text": welcome},
                 {"start": 3.5, "end": 6.0, "text": "Thanks for having me."}]
     if identify_speakers:
         segments = [{**s, "speaker": f"Speaker {i + 1}"} for i, s in enumerate(segments)]
-    return segments
-
-
-class FakeElevenLabs(elevenlabs.Client):
-    """ElevenLabs with the real budget math but no network: 3,000 of 10,000
-    credits used (2 h 50 min available after the reserve). A file whose name
-    contains "long" is five hours, which won't fit; any other is one minute."""
-
-    def __init__(self):
-        super().__init__("e2e-not-a-real-key", credits_per_minute=40, reserve_minutes=5)
-
-    def _request(self, method, path, **kwargs):
-        if path == "/user/subscription":
-            return {"character_count": 0, "character_limit": 10000,
-                    "next_character_count_reset_unix": 1798416000}
-        if path == "/usage/character-stats":
-            return {"usage": {"STT": [3000]}}
-        raise AssertionError(f"The E2E server never calls ElevenLabs ({method} {path}).")
-
-    def check_file(self, path):
-        seconds = 5 * 3600 if "long" in Path(path).name else 60
-        self.check_budget(seconds)
-        return seconds
+    return pipeline.Result(segments, MODELS[engine]) if via else segments
 
 
 def seed(store: TranscriptStore) -> None:
@@ -124,13 +147,15 @@ def build_app(data_dir: Path):
     """The app with every slow or real-world piece swapped for a fake."""
     # Always the fake: .env may leave HF_TOKEN blank or hold a real one (#6).
     os.environ["HF_TOKEN"] = FAKE_HF_TOKEN  # group calls pass the check
+    # .env may still hold the old ELEVENLABS_API_KEY; its one-time notice would be an extra toast.
+    config.LEGACY_ELEVENLABS_KEY = False
     os.environ["FAKE_RECORDER_LIST_GONE"] = "1"
     transcripts = data_dir / "transcripts"
     seed(TranscriptStore(transcripts))
     return api.create_app(recorder_bin=FAKE_RECORDER, recordings_dir=data_dir / "recordings",
                           transcripts_dir=transcripts, trash_dir=data_dir / "Trash",
                           call_runner=stub_call, file_runner=stub_file,
-                          elevenlabs_client=FakeElevenLabs())
+                          hailiq_client=FakeHailIQ())
 
 
 def main(argv=None) -> None:

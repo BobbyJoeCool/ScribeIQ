@@ -28,7 +28,7 @@ class TranscriptStore:
     # ---- writing ---------------------------------------------------------
     def save(self, title: str, segments: list, *, labeled: bool, kind: str,
              duration: float | None = None, source: str | None = None,
-             engine: str = "local") -> dict:
+             engine: str = "local", model: str | None = None) -> dict:
         """Write a new transcript under a name no earlier one uses."""
         if duration is None:
             duration = max((s.get("end", s["start"]) for s in segments), default=0.0)
@@ -40,7 +40,8 @@ class TranscriptStore:
             "labeled": labeled,          # segments carry speaker names
             "duration": round(duration, 2),
             "source": source,
-            "engine": engine,            # "local" or "elevenlabs"
+            "engine": engine,            # "local", "groq" or "elevenlabs"
+            "model": model,              # Whisper model, or the HailIQ model that answered
             "segments": segments,
         }
         self._write(record)
@@ -94,7 +95,8 @@ class TranscriptStore:
                     "id": path.stem, "title": path.stem, "legacy": True,
                     "created": datetime.fromtimestamp(path.stat().st_mtime)
                                        .isoformat(timespec="seconds"),
-                    "kind": None, "duration": None, "engine": None, "speakers": [],
+                    "kind": None, "duration": None, "engine": None, "model": None,
+                    "speakers": [],
                 }
         return sorted(items.values(), key=lambda t: t["created"], reverse=True)
 
@@ -171,4 +173,5 @@ def summary(record: dict) -> dict:
     return {"id": record["id"], "title": record["title"], "created": record["created"],
             "kind": record.get("kind"), "duration": record.get("duration"),
             "engine": record.get("engine", "local"),
+            "model": record.get("model"),
             "speakers": speakers(record), "legacy": False}

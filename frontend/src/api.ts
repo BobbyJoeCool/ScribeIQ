@@ -17,6 +17,7 @@ export interface Job {
   step: string;
   error: string | null;
   transcript_id: string | null;
+  offer_local?: boolean; // a failed cloud job that could run on this Mac instead
 }
 
 export interface Snapshot {
@@ -40,7 +41,7 @@ export interface Segment {
   marker?: string;
 }
 
-export type Engine = "local" | "elevenlabs";
+export type Engine = "local" | "groq" | "elevenlabs";
 
 export interface Transcript {
   id: string;
@@ -48,6 +49,7 @@ export interface Transcript {
   created?: string;
   kind?: "call" | "file" | null;
   engine?: Engine | null;
+  model?: string | null; // the Whisper model, or the one HailIQ used
   labeled: boolean;
   duration?: number | null;
   segments: Segment[];
@@ -62,6 +64,7 @@ export interface TranscriptSummary {
   created: string;
   kind: "call" | "file" | null;
   engine?: Engine | null;
+  model?: string | null;
   duration: number | null;
   speakers: string[];
   legacy: boolean;
@@ -78,18 +81,8 @@ export interface Settings {
   my_name: string;
   hf_token: boolean;
   default_session_name: string;
-  elevenlabs: boolean; // ELEVENLABS_API_KEY is set
-}
-
-/** This month's ElevenLabs credits. "available" leaves out the reserve. */
-export interface ElevenLabsUsage {
-  used: number;
-  limit: number;
-  remaining: number;
-  reserve: number;
-  available: number;
-  available_minutes: number;
-  resets: string | null; // ISO date
+  engines: Engine[]; // "local", plus "groq" and "elevenlabs" when HailIQ is set up
+  legacy_elevenlabs_key: boolean; // .env still has ELEVENLABS_API_KEY, which is unused now
 }
 
 export class ApiError extends Error {
@@ -140,9 +133,8 @@ export const api = {
   pause: () => request<Snapshot>("/api/session/pause", { method: "POST" }),
   resume: () => request<Snapshot>("/api/session/resume", { method: "POST" }),
   stop: () => request<Snapshot>("/api/session/stop", { method: "POST" }),
-  finish: (my_name: string, their_count: number, model: string) =>
-    request<Job>("/api/session/finish", json("POST", { my_name, their_count, model })),
-  elevenlabsUsage: () => request<ElevenLabsUsage>("/api/elevenlabs/usage"),
+  finish: (my_name: string, their_count: number, model: string, engine: Engine = "local") =>
+    request<Job>("/api/session/finish", json("POST", { my_name, their_count, model, engine })),
   transcribeFile: (form: FormData) => request<Job>("/api/files/transcribe", { method: "POST", body: form }),
   job: (id: string) => request<Job>(`/api/jobs/${enc(id)}`),
   transcripts: () => request<TranscriptSummary[]>("/api/transcripts"),

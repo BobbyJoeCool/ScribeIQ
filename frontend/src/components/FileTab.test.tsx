@@ -1,7 +1,17 @@
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Job } from "../api";
-import { calls, FakeWebSocket, installFakeWebSocket, mockFetch, renderWithProviders, settings, snap } from "../test-utils";
+import {
+  calls,
+  cloudSettings,
+  FakeWebSocket,
+  installFakeWebSocket,
+  mockFetch,
+  renderWithProviders,
+  settings,
+  snap,
+} from "../test-utils";
+import { ENGINE_KEY } from "./EnginePicker";
 import FileTab from "./FileTab";
 
 const job = (extra: Partial<Job> = {}): Job => ({
@@ -133,105 +143,103 @@ describe("FileTab", () => {
   });
 });
 
-describe("FileTab with ElevenLabs", () => {
-  const cloud = { ...settings, elevenlabs: true, hf_token: false };
-  const usage = {
-    used: 3000,
-    limit: 10000,
-    remaining: 7000,
-    reserve: 200,
-    available: 6800,
-    available_minutes: 170,
-    resets: "2026-12-28",
-  };
+describe("FileTab with the cloud engines", () => {
   const engine = () => screen.getByLabelText("Engine") as HTMLSelectElement;
-  const pickCloud = () => fireEvent.change(engine(), { target: { value: "elevenlabs" } });
-
-  it("hides the engine picker when no key is set", () => {
-    routes();
-    renderWithProviders(<FileTab settings={settings} />);
-    expect(screen.queryByLabelText("Engine")).toBeNull();
-  });
-
-  it("defaults to Local and sends engine=local", async () => {
-    const spy = routes();
-    renderWithProviders(<FileTab settings={cloud} />);
-    expect(engine().value).toBe("local");
-    expect(screen.getByLabelText("Whisper model")).toBeTruthy();
+  const pick = (value: string) => fireEvent.change(engine(), { target: { value } });
+  const start = async (spy: ReturnType<typeof mockFetch>) => {
     choose("talk.m4a");
     fireEvent.click(screen.getByRole("button", { name: "Transcribe" }));
     await waitFor(() => expect(calls(spy, "POST", "/api/files/transcribe")).toHaveLength(1));
+  };
+
+  afterEach(() => localStorage.clear());
+
+  it("hides the engine picker when HailIQ isn't set up", () => {
+    routes();
+    renderWithProviders(<FileTab settings={settings} />);
+    expect(screen.queryByLabelText("Engine")).toBeNull();
+    expect(screen.getByLabelText("Whisper model")).toBeTruthy();
+  });
+
+  it("offers Local, Groq and ElevenLabs, defaulting to Local", async () => {
+    const spy = routes();
+    renderWithProviders(<FileTab settings={cloudSettings} />);
+    expect([...engine().options].map((o) => o.text)).toEqual(["Local", "Groq", "ElevenLabs"]);
+    expect(engine().value).toBe("local");
+    expect(screen.getByText("Private: stays on this Mac.")).toBeTruthy();
+    await start(spy);
     expect(sentForm(spy).get("engine")).toBe("local");
-    expect(calls(spy, "GET", "/api/elevenlabs/usage")).toHaveLength(0);
   });
 
-  it("shows the time left, hides local-only controls, and sends engine=elevenlabs", async () => {
-    const spy = routes({ "GET /api/elevenlabs/usage": usage });
-    renderWithProviders(<FileTab settings={cloud} />);
-    pickCloud();
-    expect(await screen.findByText("7,000 of 10,000 credits left this month · about 2 h 50 min of ElevenLabs time (resets Dec 28).")).toBeTruthy();
+  it("sends Groq, hides the Whisper model, and still needs HF_TOKEN for speakers", async () => {
+    const spy = routes();
+    renderWithProviders(<FileTab settings={{ ...cloudSettings, hf_token: false }} />);
+    pick("groq");
+    expect(screen.getByText("Free; the audio goes to Groq through HailIQ.")).toBeTruthy();
     expect(screen.queryByLabelText("Whisper model")).toBeNull();
-    expect(screen.queryByText("Needs HF_TOKEN in .env (see README).")).toBeNull();
+    expect(screen.getByText("Needs HF_TOKEN in .env (see README).")).toBeTruthy();
+    await start(spy);
+    expect(sentForm(spy).get("engine")).toBe("groq");
+  });
+
+  it("sends ElevenLabs, which labels speakers itself", async () => {
+    const spy = routes();
+    renderWithProviders(<FileTab settings={{ ...cloudSettings, hf_token: false }} />);
+    pick("elevenlabs");
+    expect(screen.getByText("Higher accuracy; uses this month's ElevenLabs credits.")).toBeTruthy();
     expect(screen.getByText("ElevenLabs labels the speakers; no HF_TOKEN needed.")).toBeTruthy();
-
-    choose("episode.mp3");
-    fireEvent.change(screen.getByDisplayValue("2"), { target: { value: "3" } });
-    fireEvent.click(screen.getByRole("button", { name: "Transcribe" }));
-    await waitFor(() => expect(calls(spy, "POST", "/api/files/transcribe")).toHaveLength(1));
-    const form = sentForm(spy);
-    expect(form.get("engine")).toBe("elevenlabs");
-    expect(form.get("num_speakers")).toBe("3");
-
-    push(snap("Idle", { job: job({ status: "done", progress: 1, transcript_id: "talk" }) }));
-    await screen.findByText("From talk.m4a.");
-    await waitFor(() => expect(calls(spy, "GET", "/api/elevenlabs/usage")).toHaveLength(2));
+    await start(spy);
+    expect(sentForm(spy).get("engine")).toBe("elevenlabs");
   });
 
-  it("warns when the month's time is used up", async () => {
-    routes({ "GET /api/elevenlabs/usage": { ...usage, used: 9900, remaining: 100, available: 0, available_minutes: 0 } });
-    renderWithProviders(<FileTab settings={cloud} />);
-    pickCloud();
-    const line = await screen.findByText("100 of 10,000 credits left this month · no ElevenLabs time left (resets Dec 28).");
-    expect(line.className).toContain("warn");
+  it("remembers the engine, and falls back to Local when it's no longer offered", () => {
+    routes();
+    const { unmount } = renderWithProviders(<FileTab settings={cloudSettings} />);
+    pick("groq");
+    expect(localStorage.getItem(ENGINE_KEY)).toBe("groq");
+    unmount();
+    renderWithProviders(<FileTab settings={cloudSettings} />);
+    expect(engine().value).toBe("groq");
+    cleanup();
+    renderWithProviders(<FileTab settings={settings} />);
+    expect(screen.queryByLabelText("Engine")).toBeNull();
+    expect(screen.getByLabelText("Whisper model")).toBeTruthy(); // Local again
   });
 
-  it("says so when the credits can't be checked", async () => {
-    routes({ "GET /api/elevenlabs/usage": { status: 400, body: { detail: "ElevenLabs refused the API key." } } });
-    renderWithProviders(<FileTab settings={cloud} />);
-    pickCloud();
-    expect(await screen.findByText("Couldn't check ElevenLabs credits: ElevenLabs refused the API key.")).toBeTruthy();
+  it("follows a pick made on the other tab, which stays mounted", () => {
+    routes();
+    renderWithProviders(
+      <>
+        <FileTab settings={cloudSettings} />
+        <FileTab settings={cloudSettings} />
+      </>,
+    );
+    const [first, second] = screen.getAllByLabelText("Engine") as HTMLSelectElement[];
+    fireEvent.change(first, { target: { value: "elevenlabs" } });
+    expect(second.value).toBe("elevenlabs");
   });
 
-  it("refuses a file that won't fit and offers Local instead", async () => {
-    const message = "This file needs about 12,000 ElevenLabs credits, but only 6,800 are left this month.";
-    const spy = routes({
-      "GET /api/elevenlabs/usage": usage,
-      "POST /api/files/transcribe": { status: 409, body: { detail: message } },
-    });
-    renderWithProviders(<FileTab settings={cloud} />);
-    pickCloud();
-    choose("long.mp3");
-    fireEvent.click(screen.getByRole("button", { name: "Transcribe" }));
+  it("offers Local after a cloud failure, without rerunning anything", async () => {
+    const spy = routes();
+    renderWithProviders(<FileTab settings={cloudSettings} />);
+    pick("elevenlabs");
+    await start(spy);
+    const message = "ElevenLabs has 120 credits left this month; this file needs about 2,000.";
+    push(snap("Idle", { job: job({ status: "failed", error: message, offer_local: true }) }));
     expect((await screen.findByRole("alert")).textContent).toContain(message);
-    expect(screen.getByRole("button", { name: "Transcribe" })).toHaveProperty("disabled", false);
-
     fireEvent.click(screen.getByRole("button", { name: "Use Local instead" }));
     expect(engine().value).toBe("local");
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.getByLabelText("Whisper model")).toBeTruthy();
-    expect(calls(spy, "POST", "/api/files/transcribe")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Use Local instead" })).toBeNull();
+    expect(calls(spy, "POST", "/api/files/transcribe")).toHaveLength(1); // nothing reran
   });
 
-  it("shows other ElevenLabs errors as a toast, without the Local offer", async () => {
-    routes({
-      "GET /api/elevenlabs/usage": usage,
-      "POST /api/files/transcribe": { status: 400, body: { detail: "Couldn't reach ElevenLabs." } },
-    });
-    renderWithProviders(<FileTab settings={cloud} />);
-    pickCloud();
-    choose("ep.mp3");
-    fireEvent.click(screen.getByRole("button", { name: "Transcribe" }));
-    expect((await screen.findByRole("alert")).textContent).toContain("Couldn't reach ElevenLabs.");
+  it("shows a failure that Local can't fix as a toast, without the offer", async () => {
+    const spy = routes();
+    renderWithProviders(<FileTab settings={cloudSettings} />);
+    pick("groq");
+    await start(spy);
+    push(snap("Idle", { job: job({ status: "failed", error: "HailIQ couldn't transcribe this with Groq (HTTP 400)." }) }));
+    expect((await screen.findByRole("alert")).textContent).toContain("HTTP 400");
     expect(screen.queryByRole("button", { name: "Use Local instead" })).toBeNull();
   });
 });

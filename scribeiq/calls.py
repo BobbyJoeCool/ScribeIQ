@@ -71,10 +71,19 @@ def load_session(session_path: Path) -> dict:
 
 
 def transcribe_call(me_wav: Path, them_wav: Path, *, my_name: str, their_count: int,
-                    model: str, session_path: Path | None = None, progress=None) -> list:
+                    model: str, session_path: Path | None = None, progress=None,
+                    engine: str = "local", client=None):
     """Full call pipeline. their_count is how many people are on the other end
-    (1 skips diarization, so no Hugging Face token is needed for 1:1 calls)."""
+    (1 skips diarization, so no Hugging Face token is needed for 1:1 calls).
+
+    engine "local" returns the merged segments. "groq" and "elevenlabs" send each track to
+    HailIQ separately (so labelling by track still works) and return a pipeline.Result."""
     progress = progress or (lambda fraction, desc: None)
+    pipeline.check_engine(engine)
+    if engine in pipeline.CLOUD_ENGINES:
+        return transcribe_call_in_cloud(me_wav, them_wav, engine, my_name=my_name,
+                                        their_count=their_count, session_path=session_path,
+                                        progress=progress, client=client)
     if their_count > 1:
         pipeline.require_hf_token()  # fail before the slow part, not after
 
@@ -107,3 +116,47 @@ def transcribe_call(me_wav: Path, them_wav: Path, *, my_name: str, their_count: 
         for tmp in (me_audio, them_audio):
             if tmp:
                 Path(tmp).unlink(missing_ok=True)
+
+
+def transcribe_call_in_cloud(me_wav: Path, them_wav: Path, engine: str, *, my_name: str,
+                             their_count: int, session_path: Path | None = None,
+                             progress=None, client=None) -> "pipeline.Result":
+    """Both tracks through HailIQ. Groq: silences cut first (Whisper invents text in them),
+    and a group call's other side is diarized with pyannote here. ElevenLabs: it labels the
+    other side's speakers itself."""
+    from . import hailiq
+
+    progress = progress or (lambda fraction, desc: None)
+    client = client or hailiq.default_client()
+    if client is None:
+        raise pipeline.PipelineError(hailiq.NOT_SET_UP)
+    group = their_count > 1
+    if group and engine == "groq":
+        pipeline.require_hf_token()  # fail before the upload, not after
+    groq = engine == "groq"
+
+    progress(0.05, f"Sending {my_name} to {hailiq.NAMES[engine]}...")
+    mine = hailiq.transcribe_audio(client, Path(me_wav), engine, trim_silence=groq,
+                                   progress=progress, step=(0.05, 0.40))
+    progress(0.45, "Sending the other side...")
+    theirs = hailiq.transcribe_audio(client, Path(them_wav), engine, trim_silence=groq,
+                                     diarize=group and not groq, num_speakers=their_count,
+                                     progress=progress, step=(0.45, 0.80))
+    if not group:
+        their_segments = label_their_segments(theirs.segments, None)
+    elif groq:
+        progress(0.80, "Identifying speakers...")
+        wav = pipeline.prepare_audio(str(them_wav))
+        try:
+            turns = pipeline.diarize(wav, their_count)
+        finally:
+            wav.unlink(missing_ok=True)
+        their_segments = label_their_segments(theirs.segments, turns)
+    else:
+        their_segments = pipeline.friendly_speaker_names(theirs.segments)
+
+    progress(0.95, "Merging...")
+    session = load_session(session_path)
+    merged = merge_tracks(label_my_segments(mine.segments, my_name), their_segments,
+                          pause_markers(session.get("pauses", [])))
+    return pipeline.Result(merged, theirs.model or mine.model)

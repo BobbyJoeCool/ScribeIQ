@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, formatDuration, type TranscriptSummary } from "../api";
 import { useAction } from "../toasts";
+import { ENGINE_LABELS } from "./EnginePicker";
 import styles from "./HistoryTab.module.css";
 import layout from "./layout.module.css";
 import TranscriptView from "./TranscriptView";
@@ -48,7 +49,7 @@ export default function HistoryTab() {
                     new Date(t.created).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }),
                     formatDuration(t.duration),
                     t.kind === "call" ? "Call" : t.kind === "file" ? "File" : "Text only",
-                    t.engine === "elevenlabs" ? "ElevenLabs" : "",
+                    t.engine && t.engine !== "local" ? ENGINE_LABELS[t.engine] : "",
                   ]
                     .filter(Boolean)
                     .join(" · ")}

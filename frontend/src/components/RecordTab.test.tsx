@@ -7,6 +7,7 @@ import {
   installFakeWebSocket,
   mockFetch,
   renderWithProviders,
+  cloudSettings,
   settings,
   snap,
   transcript,
@@ -97,7 +98,7 @@ describe("RecordTab", () => {
     fireEvent.click(button(/finish/i));
     await waitFor(() => expect(calls(spy, "POST", "/api/session/finish")).toHaveLength(1));
     const body = JSON.parse(String(calls(spy, "POST", "/api/session/finish")[0][1]!.body));
-    expect(body).toEqual({ my_name: "Bob", their_count: 2, model: "large-v3" });
+    expect(body).toEqual({ my_name: "Bob", their_count: 2, model: "large-v3", engine: "local" });
     for (const path of ["/api/session/pause", "/api/session/resume", "/api/session/stop"]) {
       expect(calls(spy, "POST", path)).toHaveLength(1);
     }
@@ -164,5 +165,70 @@ describe("RecordTab", () => {
     fireEvent.click(screen.getByTitle("Refresh running apps"));
     await waitFor(() => expect(calls(spy, "GET", "/api/apps")).toHaveLength(2));
     expect(screen.getByDisplayValue("Safari")).toBeTruthy();
+  });
+});
+
+describe("RecordTab with the cloud engines", () => {
+  const engine = () => screen.getByLabelText("Engine") as HTMLSelectElement;
+  const stopAndFinish = async (spy: ReturnType<typeof mockFetch>) => {
+    push(snap("Stopped", { tracks: ["/r/call_me.wav", "/r/call_them.wav"] }));
+    fireEvent.click(button(/finish/i));
+    await waitFor(() => expect(calls(spy, "POST", "/api/session/finish")).toHaveLength(1));
+    return JSON.parse(String(calls(spy, "POST", "/api/session/finish")[0][1]!.body));
+  };
+
+  afterEach(() => localStorage.clear());
+
+  it("has no picker when HailIQ isn't set up", async () => {
+    routes();
+    renderWithProviders(<RecordTab settings={settings} />);
+    await screen.findByDisplayValue("zoom.us");
+    expect(screen.queryByLabelText("Engine")).toBeNull();
+    expect(screen.getByText(/then transcribed on this Mac\./)).toBeTruthy();
+  });
+
+  it("finishes with the picked engine and hides the Whisper model", async () => {
+    const spy = routes();
+    renderWithProviders(<RecordTab settings={cloudSettings} />);
+    await screen.findByDisplayValue("zoom.us");
+    expect(screen.getByText(/then transcribed with the engine you pick\./)).toBeTruthy();
+    fireEvent.change(engine(), { target: { value: "groq" } });
+    expect(screen.queryByLabelText("Whisper model")).toBeNull();
+    expect((await stopAndFinish(spy)).engine).toBe("groq");
+  });
+
+  it("ElevenLabs needs no HF_TOKEN for a group call", async () => {
+    routes();
+    renderWithProviders(<RecordTab settings={{ ...cloudSettings, hf_token: false }} />);
+    fireEvent.change(await screen.findByDisplayValue("1"), { target: { value: "3" } });
+    expect(screen.getByText("More than 1 needs HF_TOKEN in .env (see README).")).toBeTruthy();
+    fireEvent.change(engine(), { target: { value: "elevenlabs" } });
+    expect(screen.getByText("Speakers will be labeled Speaker 1, Speaker 2, …")).toBeTruthy();
+  });
+
+  it("uses the engine picked on the other tab", async () => {
+    localStorage.setItem("scribeiq.engine", "elevenlabs");
+    routes();
+    renderWithProviders(<RecordTab settings={cloudSettings} />);
+    await screen.findByDisplayValue("zoom.us");
+    expect(engine().value).toBe("elevenlabs");
+  });
+
+  it("offers Local after a cloud failure; Finish runs again only when clicked", async () => {
+    const spy = routes();
+    renderWithProviders(<RecordTab settings={cloudSettings} />);
+    await screen.findByDisplayValue("zoom.us");
+    fireEvent.change(engine(), { target: { value: "groq" } });
+    await stopAndFinish(spy);
+    const message = "Couldn't reach HailIQ at http://voyager:8080/v1 (ConnectionError).";
+    push(snap("Stopped", { job: job({ status: "failed", error: message, offer_local: true }) }));
+    expect((await screen.findByRole("alert")).textContent).toContain(message);
+    fireEvent.click(screen.getByRole("button", { name: "Use Local instead" }));
+    expect(engine().value).toBe("local");
+    expect(screen.queryByRole("button", { name: "Use Local instead" })).toBeNull();
+    expect(calls(spy, "POST", "/api/session/finish")).toHaveLength(1);
+    fireEvent.click(button(/finish/i));
+    await waitFor(() => expect(calls(spy, "POST", "/api/session/finish")).toHaveLength(2));
+    expect(JSON.parse(String(calls(spy, "POST", "/api/session/finish")[1][1]!.body)).engine).toBe("local");
   });
 });

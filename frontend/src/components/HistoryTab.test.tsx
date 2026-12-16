@@ -8,6 +8,7 @@ import HistoryTab from "./HistoryTab";
 const items: TranscriptSummary[] = [
   { id: "call", title: "Weekly sync", created: "2026-11-18T09:30:00", kind: "call", duration: 600, speakers: ["Me", "Them"], legacy: false },
   { id: "talk", title: "Conference talk", created: "2026-11-17T12:00:00", kind: "file", engine: "elevenlabs", duration: 3900, speakers: [], legacy: false },
+  { id: "standup", title: "Standup", created: "2026-11-16T09:00:00", kind: "call", engine: "groq", model: "groq/whisper-large-v3-turbo", duration: 900, speakers: ["Me"], legacy: false },
   { id: "old", title: "old notes", created: "2026-01-01T08:00:00", kind: null, duration: null, speakers: [], legacy: true },
 ];
 
@@ -30,10 +31,11 @@ describe("HistoryTab", () => {
     const list = await screen.findByRole("list", { name: "Transcripts" });
     await within(list).findByText("Weekly sync");
     const titles = within(list).getAllByRole("button").map((b) => b.querySelector("span")!.textContent);
-    expect(titles).toEqual(["Weekly sync", "Conference talk", "old notes"]);
+    expect(titles).toEqual(["Weekly sync", "Conference talk", "Standup", "old notes"]);
     expect(within(list).getByText(/10 min · Call/)).toBeTruthy();
     expect(within(list).getByText(/1 h 5 min · File · ElevenLabs/)).toBeTruthy();
     expect(within(list).getByText(/10 min · Call$/)).toBeTruthy(); // local: no engine label
+    expect(within(list).getByText(/15 min · Call · Groq$/)).toBeTruthy();
     expect(within(list).getByText(/Text only/)).toBeTruthy();
     expect(within(list).getByText("Me, Them")).toBeTruthy();
     expect(screen.getByText("Choose a transcript to open it.")).toBeTruthy();

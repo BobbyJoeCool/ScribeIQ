@@ -29,13 +29,16 @@ def run_cli(*argv):
     return code, out.getvalue(), err.getvalue()
 
 
-def fake_source(source, *, model, identify_speakers, num_speakers, progress):
+def fake_source(source, *, model, identify_speakers, num_speakers, progress, engine):
     progress(0.5, "Transcribing...")
     seg = {"start": 0.0, "end": 2.0, "text": f"From {Path(source).name}."}
     return [{**seg, "speaker": "Speaker 1"}] if identify_speakers else [seg]
 
 
-def fake_call(me, them, *, my_name, their_count, model, session_path, progress):
+def fake_call(me, them, *, my_name, their_count, model, session_path, progress, engine):
+    if engine != "local":
+        return pipeline.Result([{"start": 0.0, "end": 1.0, "text": "Hi.", "speaker": my_name}],
+                               "groq/whisper-large-v3-turbo")
     return [{"start": 0.0, "end": 1.0, "text": "Hi.", "speaker": my_name},
             {"start": 1.0, "end": 2.0, "text": "Hey.", "speaker": "Them"}]
 
@@ -54,7 +57,7 @@ class CliTests(unittest.TestCase):
         self.assertIsNone(code)
         self.assertEqual(run.call_args.kwargs, {"model": "turbo", "identify_speakers": False,
                                                 "num_speakers": None,
-                                                "progress": mock.ANY})
+                                                "progress": mock.ANY, "engine": "local"})
         self.assertIn("Transcribing...", stdout)
         self.assertIn(f"Wrote {self.out / 'talk.txt'}", stdout)
         self.assertIn(f"Wrote {self.out / 'talk.md'}", stdout)
@@ -103,6 +106,30 @@ class CliTests(unittest.TestCase):
         self.assertEqual((record["kind"], record["duration"], record["source"]),
                          ("call", 42.5, "us.zoom.xos"))
         self.assertIn("[00:00:00] Bob:", (self.out / "call.txt").read_text())
+
+    def test_local_records_the_whisper_model(self):
+        with mock.patch.object(pipeline, "transcribe_source", side_effect=fake_source):
+            run_cli("a.mp3", "--model", "turbo", "--out-dir", str(self.out))
+        record = json.loads((self.out / "a.json").read_text())
+        self.assertEqual((record["engine"], record["model"]), ("local", "turbo"))
+
+    def test_cloud_engine_records_the_model_hailiq_used(self):
+        rec = self.root / "rec"
+        rec.mkdir()
+        me, them = rec / "call_me.wav", rec / "call_them.wav"
+        with mock.patch.object(calls, "transcribe_call", side_effect=fake_call) as run:
+            code, _, _ = run_cli("--me", str(me), "--them", str(them), "--engine", "groq",
+                                 "--out-dir", str(self.out))
+        self.assertIsNone(code)
+        self.assertEqual(run.call_args.kwargs["engine"], "groq")
+        record = json.loads((self.out / "call.json").read_text())
+        self.assertEqual((record["engine"], record["model"]),
+                         ("groq", "groq/whisper-large-v3-turbo"))
+
+    def test_unknown_engine_is_refused(self):
+        code, _, err = run_cli("a.mp3", "--engine", "openai")
+        self.assertEqual(code, 2)
+        self.assertIn("invalid choice", err)
 
     def test_call_mode_needs_both_tracks(self):
         code, _, err = run_cli("--me", "a_me.wav")
