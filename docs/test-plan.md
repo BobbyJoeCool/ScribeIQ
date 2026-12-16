@@ -109,18 +109,22 @@ Fixed with Bob's go-ahead, in a separate PR (#3) released as v1.0.2. This work i
 - `app.py` (the pywebview launcher) has no tests.
 - `tests/test_scribeiq.py` prints 8 `ResourceWarning`s for unclosed recorder pipes. These were there before this work.
 
-## ElevenLabs engine (#7)
+## Cloud engines through HailIQ (#11)
 
-Automated tests never call ElevenLabs. `tests/test_elevenlabs.py` covers the client with HTTP stubbed (word grouping, speaker labels, budget math, every error path); `tests/test_pipeline.py`, `tests/test_transcripts.py`, `tests/test_config.py` and `tests/test_api.py` cover the engine option, the saved `engine` field, the settings and the 409 refusal; `FileTab.test.tsx` and `HistoryTab.test.tsx` cover the picker, the time-left line, the over-budget message and the History label; `frontend/e2e/elevenlabs.spec.ts` runs against the E2E server's fake ElevenLabs client (`tests/e2e_server.py`).
+The ElevenLabs engine of #7 now goes through HailIQ, alongside Groq, so the #7 section this replaces no longer applies. Automated tests never reach HailIQ, Groq or ElevenLabs:
 
-### Manual check with the real API (Bob)
+- `tests/test_hailiq.py`: the HTTP client against a fake `requests` (form fields per engine, the Bearer key, every HailIQ error and which ones offer Local), silence detection and trimming, mapping trimmed timestamps back, reply parsing, and the cloud call path (track labels, pyannote for Groq group calls, ElevenLabs speakers, pause markers). The compress, trim and split tests run real ffmpeg on generated tones and skip when ffmpeg is missing.
+- `tests/test_pipeline.py`, `test_api.py`, `test_cli.py`, `test_config.py`, `test_transcripts.py`: engine routing, the `HF_TOKEN` rules per engine, `/api/config`'s `engines`, the 400 when HailIQ isn't set up, `offer_local` on failed jobs, and the saved `engine` and `model`.
+- `EnginePicker` behaviour in `FileTab.test.tsx` and `RecordTab.test.tsx` (labels, hints, hidden Whisper model, remembered choice, the two mounted tabs staying in step, **Use Local instead** without a rerun); the History label in `HistoryTab.test.tsx`; the one-time old-key notice in `App.test.tsx`.
+- `frontend/e2e/cloud-engines.spec.ts` against the E2E server's fake HailIQ (`tests/e2e_server.py`): Groq and ElevenLabs files, an ElevenLabs call, out of credits (a name containing `nocredits`), HailIQ down (a name containing `offline`), and the remembered engine.
 
-Uses real credits: about 1.5 hours of the month's allowance in all.
+### Manual check with the real HailIQ (Bob)
 
-1. With `ELEVENLABS_API_KEY` in `.env`, run `python app.py` and open **Transcribe a file**. The **Engine** picker shows, and picking ElevenLabs shows the time left and the reset date. Compare it with the usage shown on elevenlabs.io.
-2. Transcribe a short clip (1–2 minutes, two speakers) with ElevenLabs. Check that the text reads well, speakers are labeled Speaker 1 / Speaker 2, renaming works, and History shows "ElevenLabs".
-3. The time left drops by about the clip's length.
-4. Paste a direct episode link with ElevenLabs picked. It downloads, checks credits, then uploads.
-5. Run one full WFM episode: `python3 DevNotes/WFM/transcribe_all.py --episodes <n> --engine elevenlabs` (move any existing `WFM-EP<n>.txt` aside first). Compare it with the local transcript: accuracy, speaker turns, and whether `/process` reads it unchanged.
-6. Temporarily set `SCRIBEIQ_ELEVENLABS_RESERVE_MINUTES` higher than the time left and restart. A file is refused with the credits message and **Use Local instead**, and nothing is uploaded (usage on elevenlabs.io doesn't change). Remove the setting afterwards.
-7. Temporarily change one character of the key and restart. Picking ElevenLabs says the key was refused; transcribing shows the same message. Restore the key.
+Needs the `scribeiq` key on Voyager (mode `free`, privacy `open`, no paid use) in `.env` as `HAILIQ_KEY`, and HailIQ with `transcription_timeout_seconds: 1800`. ElevenLabs steps use real credits.
+
+1. Run `python app.py`. Both tabs show **Engine** with Local, Groq and ElevenLabs.
+2. Transcribe a short two-speaker clip with Groq, then with ElevenLabs. Speakers are labeled, renaming works, and History shows "Groq" and "ElevenLabs".
+3. Record a short 1:1 call with a long silent stretch and finish it with Groq. No invented lines appear in the silence, and the timestamps after it match the recording.
+4. Transcribe a file over about 2 h 15 min with Groq: progress shows "part 1 of N", and the timestamps carry on across parts. The same file with ElevenLabs is refused with "Use Local or Groq instead".
+5. Stop HailIQ (or turn off Tailscale) and transcribe with Groq: the error names HailIQ and offers **Use Local instead**.
+6. Run one WFM episode: `python3 DevNotes/WFM/transcribe_all.py --episodes <n> --engine groq` (move any existing `WFM-EP<n>.txt` aside first), and check `/process` reads it unchanged.

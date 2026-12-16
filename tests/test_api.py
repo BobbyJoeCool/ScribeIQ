@@ -18,49 +18,44 @@ from unittest import mock
 warnings.filterwarnings("ignore", message="Using `httpx`")
 from fastapi.testclient import TestClient  # noqa: E402
 
-from scribeiq import elevenlabs  # noqa: E402
+from scribeiq import hailiq, pipeline  # noqa: E402
 from scribeiq.api import create_app  # noqa: E402
 from scribeiq.transcripts import TranscriptStore  # noqa: E402
 
 FAKE_RECORDER = Path(__file__).with_name("fake_recorder.py")
 
 
-def fake_call(me_wav, them_wav, *, my_name, their_count, model, session_path, progress):
+MODELS = {"groq": "groq/whisper-large-v3-turbo", "elevenlabs": "elevenlabs/scribe_v3"}
+
+
+def fake_call(me_wav, them_wav, *, my_name, their_count, model, session_path, progress,
+              engine="local", client=None):
     progress(0.5, "Transcribing...")
-    return [{"start": 0.0, "end": 2.0, "text": "Hi there.", "speaker": my_name},
+    segments = [{"start": 0.0, "end": 2.0, "text": "Hi there.", "speaker": my_name},
             {"start": 2.5, "end": 4.0, "text": "Hello!", "speaker": "Them"},
             {"start": 5.0, "end": 5.0, "text": "", "speaker": "",
              "marker": "recording paused for 10s"},
             {"start": 6.0, "end": 8.0, "text": "Back again.", "speaker": "Them"}]
+    if engine == "local":
+        assert client is None
+        return segments
+    assert isinstance(client, FakeHailIQ)
+    return pipeline.Result(segments, MODELS[engine])
 
 
-def fake_file(source, *, model, identify_speakers, num_speakers, progress, engine="local"):
+def fake_file(source, *, model, identify_speakers, num_speakers, progress, engine="local",
+              client=None):
     seg = {"start": 0.0, "end": 3.0, "text": f"From {Path(source).name} by {engine}."}
-    return [{**seg, "speaker": "Speaker 1"}] if identify_speakers else [seg]
+    segments = [{**seg, "speaker": "Speaker 1"}] if identify_speakers else [seg]
+    if engine == "local":
+        assert client is None
+        return segments
+    assert isinstance(client, FakeHailIQ)
+    return pipeline.Result(segments, MODELS[engine])
 
 
-class FakeElevenLabs(elevenlabs.Client):
-    """The real budget math, with usage fixed and file lengths taken from the
-    name ("long" files are five hours, others one minute). No network."""
-
-    def __init__(self, used=3000, limit=10000):
-        super().__init__("fake-key", credits_per_minute=40, reserve_minutes=5)
-        self.used, self.limit = used, limit
-        self.checked = []
-
-    def _request(self, method, path, **kwargs):
-        if path == "/user/subscription":
-            return {"character_count": 0, "character_limit": self.limit,
-                    "next_character_count_reset_unix": 1798416000}
-        if path == "/usage/character-stats":
-            return {"usage": {"STT": [self.used]}}
-        raise AssertionError(f"unexpected request {method} {path}")
-
-    def check_file(self, path):
-        self.checked.append(Path(path).name)
-        seconds = 5 * 3600 if "long" in Path(path).name else 60
-        self.check_budget(seconds)
-        return seconds
+class FakeHailIQ:
+    """Turns the cloud engines on. The fake runners never call it; they check it's passed."""
 
 
 def wait_for_job(client, job_id, timeout=5.0):
@@ -75,7 +70,7 @@ def wait_for_job(client, job_id, timeout=5.0):
 
 class ApiTestCase(unittest.TestCase):
     call_runner = staticmethod(fake_call)
-    elevenlabs_client = None  # off unless a test case turns it on
+    hailiq_client = None  # cloud engines off unless a test case turns them on
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -86,7 +81,7 @@ class ApiTestCase(unittest.TestCase):
                               trash_dir=self.trash,
                               transcripts_dir=self.transcripts, call_runner=self.call_runner,
                               file_runner=fake_file, allowed_hosts={"testserver"},
-                              serve_frontend=False, elevenlabs_client=self.elevenlabs_client)
+                              serve_frontend=False, hailiq_client=self.hailiq_client)
         self.client = TestClient(self.app)
         self.client.__enter__()
 
@@ -273,67 +268,124 @@ class FileTests(ApiTestCase):
         self.assertIn("Unknown engine 'cloud'", r.json()["detail"])
 
 
-class ElevenLabsOffTests(ApiTestCase):
-    def test_config_says_unavailable(self):
-        self.assertFalse(self.client.get("/api/config").json()["elevenlabs"])
+class CloudOffTests(ApiTestCase):
+    def test_config_offers_only_local(self):
+        config = self.client.get("/api/config").json()
+        self.assertEqual(config["engines"], ["local"])
+        self.assertNotIn("elevenlabs", config)
 
-    def test_usage_and_transcription_are_refused(self):
-        r = self.client.get("/api/elevenlabs/usage")
+    def test_cloud_engines_are_refused_without_a_job(self):
+        for engine in ("groq", "elevenlabs"):
+            r = self.post("/api/files/transcribe", files={"file": ("a.m4a", b"x", "audio/mp4")},
+                          data={"engine": engine})
+            self.assertEqual(r.status_code, 400)
+            self.assertIn("HAILIQ_KEY", r.json()["detail"])
+        self.post("/api/session/record", json={"name": "call"})
+        self.post("/api/session/stop")
+        r = self.post("/api/session/finish", json={"engine": "groq"})
         self.assertEqual(r.status_code, 400)
-        self.assertIn("ELEVENLABS_API_KEY", r.json()["detail"])
-        r = self.post("/api/files/transcribe", files={"file": ("a.m4a", b"x", "audio/mp4")},
-                      data={"engine": "elevenlabs"})
-        self.assertEqual(r.status_code, 400)
-        self.assertIn("ELEVENLABS_API_KEY", r.json()["detail"])
-        self.assertIsNone(self.app.state.studio.job, "no job starts")
+        self.assertIn("HAILIQ_KEY", r.json()["detail"])
+        self.assertEqual(self.client.get("/api/session").json()["state"], "Stopped")
+
+    def test_old_usage_endpoint_is_gone(self):
+        self.assertEqual(self.client.get("/api/elevenlabs/usage").status_code, 404)
+
+    def test_legacy_key_is_reported(self):
+        with mock.patch("scribeiq.config.LEGACY_ELEVENLABS_KEY", True):
+            self.assertTrue(self.client.get("/api/config").json()["legacy_elevenlabs_key"])
+        with mock.patch("scribeiq.config.LEGACY_ELEVENLABS_KEY", False):
+            self.assertFalse(self.client.get("/api/config").json()["legacy_elevenlabs_key"])
 
 
-class ElevenLabsTests(ApiTestCase):
+class CloudTests(ApiTestCase):
     def setUp(self):
-        self.elevenlabs_client = FakeElevenLabs()
+        self.hailiq_client = FakeHailIQ()
         super().setUp()
 
-    def test_config_says_available(self):
-        self.assertTrue(self.client.get("/api/config").json()["elevenlabs"])
+    def test_config_offers_all_three(self):
+        self.assertEqual(self.client.get("/api/config").json()["engines"],
+                         ["local", "groq", "elevenlabs"])
 
-    def test_usage(self):
-        usage = self.client.get("/api/elevenlabs/usage").json()
-        self.assertEqual(usage["remaining"], 7000)
-        self.assertEqual(usage["reserve"], 200)
-        self.assertEqual(usage["available"], 6800)
-        self.assertEqual(usage["available_minutes"], 170.0)
-
-    def test_upload_runs_with_elevenlabs_and_needs_no_hf_token(self):
+    def test_file_engine_and_model_are_saved(self):
         with mock.patch.dict(os.environ, {"HF_TOKEN": ""}):
             r = self.post("/api/files/transcribe",
                           files={"file": ("ep.mp3", b"audio", "audio/mpeg")},
-                          data={"engine": "elevenlabs", "num_speakers": "3",
-                                "model": "ignored-for-elevenlabs"})
+                          data={"engine": "ElevenLabs", "num_speakers": "3",
+                                "model": "not-a-whisper-model"})
         self.assertEqual(r.status_code, 202, r.text)
-        self.assertEqual(self.elevenlabs_client.checked, ["ep.mp3"])
         job = wait_for_job(self.client, r.json()["id"])
+        self.assertEqual(job["status"], "done", job)
         transcript = self.client.get(f"/api/transcripts/{job['transcript_id']}").json()
-        self.assertEqual(transcript["engine"], "elevenlabs")
+        self.assertEqual((transcript["engine"], transcript["model"]),
+                         ("elevenlabs", "elevenlabs/scribe_v3"))
         self.assertEqual(transcript["segments"][0]["text"], "From ep.mp3 by elevenlabs.")
         listed = self.client.get("/api/transcripts").json()
-        self.assertEqual(listed[0]["engine"], "elevenlabs")
+        self.assertEqual((listed[0]["engine"], listed[0]["model"]),
+                         ("elevenlabs", "elevenlabs/scribe_v3"))
 
-    def test_file_that_wont_fit_is_refused_with_409_before_any_job(self):
-        r = self.post("/api/files/transcribe",
-                      files={"file": ("long.mp3", b"audio", "audio/mpeg")},
-                      data={"engine": "elevenlabs"})
-        self.assertEqual(r.status_code, 409, r.text)
-        self.assertIn("needs about 12,000 ElevenLabs credits", r.json()["detail"])
-        self.assertIn("only 6,800 are left", r.json()["detail"])
-        self.assertIsNone(self.app.state.studio.job)
-        leftovers = list(Path(tempfile.gettempdir()).glob("scribeiq_upload_*/long.mp3"))
-        self.assertEqual(leftovers, [], "the refused upload is deleted")
+    def test_groq_with_speakers_needs_the_hf_token(self):
+        with mock.patch.dict(os.environ, {"HF_TOKEN": ""}):
+            r = self.post("/api/files/transcribe",
+                          files={"file": ("ep.mp3", b"audio", "audio/mpeg")},
+                          data={"engine": "groq"})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("HF_TOKEN", r.json()["detail"])
 
-    def test_link_is_checked_inside_the_job_not_up_front(self):
-        r = self.post("/api/files/transcribe",
-                      data={"url": "https://example.com/long.mp3", "engine": "elevenlabs"})
+    def test_local_still_records_the_whisper_model(self):
+        r = self.post("/api/files/transcribe", files={"file": ("a.m4a", b"x", "audio/mp4")},
+                      data={"identify_speakers": "false", "model": "turbo"})
+        job = wait_for_job(self.client, r.json()["id"])
+        transcript = self.client.get(f"/api/transcripts/{job['transcript_id']}").json()
+        self.assertEqual((transcript["engine"], transcript["model"]), ("local", "turbo"))
+
+    def test_call_on_groq(self):
+        self.post("/api/session/record", json={"name": "call"})
+        self.post("/api/session/stop")
+        r = self.post("/api/session/finish", json={"my_name": "Bob", "engine": "groq",
+                                                   "model": "ignored"})
         self.assertEqual(r.status_code, 202, r.text)
-        self.assertEqual(self.elevenlabs_client.checked, [])
+        job = wait_for_job(self.client, r.json()["id"])
+        self.assertEqual(job["status"], "done", job)
+        transcript = self.client.get("/api/transcripts/call").json()
+        self.assertEqual((transcript["engine"], transcript["model"]),
+                         ("groq", "groq/whisper-large-v3-turbo"))
+
+    def test_group_call_on_elevenlabs_needs_no_hf_token(self):
+        self.post("/api/session/record", json={"name": "call"})
+        self.post("/api/session/stop")
+        with mock.patch.dict(os.environ, {"HF_TOKEN": ""}):
+            r = self.post("/api/session/finish", json={"their_count": 3,
+                                                       "engine": "elevenlabs"})
+        self.assertEqual(r.status_code, 202, r.text)
+        self.assertEqual(wait_for_job(self.client, r.json()["id"])["status"], "done")
+
+    def test_unknown_engine_on_finish(self):
+        self.post("/api/session/record", json={"name": "call"})
+        self.post("/api/session/stop")
+        r = self.post("/api/session/finish", json={"engine": "openai"})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("Unknown engine 'openai'", r.json()["detail"])
+
+
+class CloudFailureTests(ApiTestCase):
+    @staticmethod
+    def call_runner(*args, **kwargs):
+        raise hailiq.HailIQError("ElevenLabs has 10 credits left.", status=402,
+                                 offer_local=True)
+
+    def setUp(self):
+        self.hailiq_client = FakeHailIQ()
+        super().setUp()
+
+    def test_failed_cloud_call_offers_local_and_can_be_retried(self):
+        self.post("/api/session/record", json={"name": "call"})
+        self.post("/api/session/stop")
+        r = self.post("/api/session/finish", json={"engine": "elevenlabs"})
+        job = wait_for_job(self.client, r.json()["id"])
+        self.assertEqual(job["status"], "failed")
+        self.assertIn("ElevenLabs has 10 credits left.", job["error"])
+        self.assertTrue(job["offer_local"])
+        self.assertTrue(self.client.get("/api/session").json()["buttons"]["finish"])
 
 
 class TranscriptTests(ApiTestCase):

@@ -20,7 +20,7 @@ import webbrowser
 
 import uvicorn
 
-from scribeiq import api
+from scribeiq import api, config, hailiq
 
 DEV_API_PORT = 8765
 DEV_UI_URL = "http://localhost:5173"
@@ -75,6 +75,8 @@ def main() -> None:
                         help=f"serve the API on port {DEV_API_PORT} for `npm run dev`")
     parser.add_argument("--port", type=int, help="port for the local server (default: any free)")
     args = parser.parse_args()
+    if config.LEGACY_ELEVENLABS_KEY:
+        print(hailiq.LEGACY_KEY, flush=True)
 
     if args.dev:
         port = args.port or DEV_API_PORT

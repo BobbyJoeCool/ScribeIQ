@@ -3,8 +3,8 @@ speaker-labeled) text out. Runs on-device by default.
 
 - Transcription: MLX Whisper (Metal-accelerated on Apple Silicon).
 - Speaker identification: pyannote.audio (needs a free Hugging Face token).
-- Optional: engine="elevenlabs" sends a file to ElevenLabs' cloud speech-to-text
-  instead (see elevenlabs.py).
+- Optional cloud engines through HailIQ (see hailiq.py): "groq" (Groq's hosted Whisper,
+  speakers still from pyannote here) and "elevenlabs" (ElevenLabs labels the speakers).
 
 Models are loaded one at a time and released between steps, so a long file
 never holds Whisper and pyannote in memory together.
@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -35,6 +36,14 @@ MODEL_REPOS = {
 
 class PipelineError(RuntimeError):
     """A problem the user can fix (missing file, missing token, bad URL...)."""
+
+
+@dataclass
+class Result:
+    """A cloud transcription: the segments, and the model that answered (from HailIQ)."""
+
+    segments: list
+    model: str | None = None
 
 
 def is_url(source: str) -> bool:
@@ -348,26 +357,40 @@ def unique_path(folder: Path, name: str, suffix: str) -> Path:
     return path
 
 
-ENGINES = ("local", "elevenlabs")
+ENGINES = ("local", "groq", "elevenlabs")
+CLOUD_ENGINES = ("groq", "elevenlabs")
+
+
+def unpack(result, model: str) -> tuple[list, str | None]:
+    """A runner's answer -> (segments, model). Local runs return the segments (the model is
+    the Whisper one asked for); cloud runs return a Result naming HailIQ's model."""
+    if isinstance(result, Result):
+        return result.segments, result.model
+    return result, model
+
+
+def check_engine(engine: str) -> None:
+    if engine not in ENGINES:
+        raise PipelineError(f"Unknown engine '{engine}'. Choose one of: {', '.join(ENGINES)}.")
 
 
 def transcribe_source(source: str, *, model: str = "large-v3", identify_speakers: bool = True,
                       num_speakers: int | None = None, progress=None,
-                      engine: str = "local") -> list:
+                      engine: str = "local", client=None) -> "list | Result":
     """Transcribe one audio file or URL. With identify_speakers, segments carry
     Speaker 1, Speaker 2, ... labels; otherwise they have no "speaker" key.
     The downloaded copy of a URL is deleted afterwards.
 
-    engine "local" runs Whisper (and pyannote) on this Mac; "elevenlabs" sends
-    the file to ElevenLabs instead (see elevenlabs.py), and model is ignored."""
+    engine "local" runs Whisper (and pyannote) on this Mac and returns the segments.
+    "groq" and "elevenlabs" go through HailIQ (client, or one from .env) and return a
+    Result with the model that answered; model is then ignored."""
     import gc
 
     progress = progress or (lambda fraction, desc: None)
-    if engine == "elevenlabs":
-        return transcribe_with_elevenlabs(source, identify_speakers=identify_speakers,
-                                          num_speakers=num_speakers, progress=progress)
-    if engine != "local":
-        raise PipelineError(f"Unknown engine '{engine}'. Choose one of: {', '.join(ENGINES)}.")
+    check_engine(engine)
+    if engine in CLOUD_ENGINES:
+        return transcribe_in_cloud(source, engine, identify_speakers=identify_speakers,
+                                   num_speakers=num_speakers, progress=progress, client=client)
     if identify_speakers:
         require_hf_token()  # fail before the slow part, not after
     progress(0.05, "Preparing audio...")
@@ -386,26 +409,36 @@ def transcribe_source(source: str, *, model: str = "large-v3", identify_speakers
     return segments
 
 
-def transcribe_with_elevenlabs(source: str, *, identify_speakers: bool = True,
-                               num_speakers: int | None = None, progress=None,
-                               client=None) -> list:
-    """The ElevenLabs path of transcribe_source: check the month's credits,
-    upload the original file (no WAV conversion), and name the speakers."""
-    from . import elevenlabs
+def transcribe_in_cloud(source: str, engine: str, *, identify_speakers: bool = True,
+                        num_speakers: int | None = None, progress=None, client=None) -> Result:
+    """The HailIQ path of transcribe_source. Groq: speakers from pyannote on this Mac, on the
+    whole file. ElevenLabs: its own speaker labels."""
+    from . import hailiq
 
     progress = progress or (lambda fraction, desc: None)
-    client = client or elevenlabs.default_client()
+    client = client or hailiq.default_client()
     if client is None:
-        raise PipelineError(elevenlabs.NOT_SET_UP)
+        raise PipelineError(hailiq.NOT_SET_UP)
+    local_speakers = identify_speakers and engine == "groq"
+    if local_speakers:
+        require_hf_token()  # fail before the upload, not after
     progress(0.05, "Preparing audio...")
     raw = fetch_url(source) if is_url(source) else Path(source).expanduser()
     if not raw.exists():
         raise PipelineError(f"File not found: {raw}")
-    progress(0.10, "Checking ElevenLabs credits...")
-    client.check_file(raw)
-    progress(0.20, "Transcribing with ElevenLabs (this can take a few minutes)...")
-    segments = client.transcribe(raw, diarize=identify_speakers, num_speakers=num_speakers)
+    reply = hailiq.transcribe_audio(client, raw, engine,
+                                    diarize=identify_speakers and engine == "elevenlabs",
+                                    num_speakers=num_speakers, progress=progress,
+                                    step=(0.15, 0.65 if local_speakers else 0.95))
+    segments = reply.segments
+    if local_speakers and segments:
+        progress(0.70, "Identifying speakers...")
+        wav = prepare_audio(str(raw))
+        try:
+            segments = assign_speakers(segments, diarize(wav, num_speakers or None))
+        finally:
+            wav.unlink(missing_ok=True)
     if identify_speakers:
         segments = friendly_speaker_names(segments)
     clear_cached_audio(source)
-    return segments
+    return Result(segments, reply.model)

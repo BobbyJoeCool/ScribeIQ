@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
-import { api, ApiError, formatDuration, type ElevenLabsUsage, type Engine, type Settings } from "../api";
+import { useEffect, useRef, useState, type DragEvent } from "react";
+import { api, type Settings } from "../api";
 import { useLive } from "../live";
 import { useToast } from "../toasts";
+import EnginePicker, { OfferLocal, useEngine } from "./EnginePicker";
 import styles from "./FileTab.module.css";
 import layout from "./layout.module.css";
 import Progress from "./Progress";
@@ -18,21 +19,6 @@ function suggestedName(fileOrUrl: string): string {
   return name.replace(/\.[^.]+$/, "");
 }
 
-/** "2026-12-28" -> "Dec 28". */
-function shortDate(iso: string): string {
-  const [y, m, d] = iso.split("-").map(Number);
-  return new Date(y, m - 1, d).toLocaleDateString("en-US", { month: "short", day: "numeric" });
-}
-
-/** "5,060 of 10,000 credits left this month · about 1 h 11 min of ElevenLabs time
- *  (resets Dec 29)." Credits match elevenlabs.io; the time leaves out the reserve. */
-function usageLine(usage: ElevenLabsUsage): string {
-  const credits = `${usage.remaining.toLocaleString("en-US")} of ${usage.limit.toLocaleString("en-US")} credits left this month`;
-  const resets = usage.resets ? ` (resets ${shortDate(usage.resets)})` : "";
-  if (usage.available_minutes < 1) return `${credits} · no ElevenLabs time left${resets}.`;
-  return `${credits} · about ${formatDuration(usage.available_minutes * 60)} of ElevenLabs time${resets}.`;
-}
-
 export default function FileTab({ settings }: { settings: Settings | null }) {
   const { snapshot } = useLive();
   const toast = useToast();
@@ -45,10 +31,8 @@ export default function FileTab({ settings }: { settings: Settings | null }) {
   const [identify, setIdentify] = useState(true);
   const [speakers, setSpeakers] = useState("2");
   const [model, setModel] = useState("large-v3");
-  const [engine, setEngine] = useState<Engine>("local");
-  const [usage, setUsage] = useState<ElevenLabsUsage | null>(null);
-  const [usageError, setUsageError] = useState<string | null>(null);
-  const [overBudget, setOverBudget] = useState<string | null>(null);
+  const [engine, setEngine] = useEngine(settings);
+  const [cloudFailure, setCloudFailure] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [jobId, setJobId] = useState<string | null>(null);
   const [transcriptId, setTranscriptId] = useState<string | null>(null);
@@ -58,21 +42,8 @@ export default function FileTab({ settings }: { settings: Settings | null }) {
     if (settings) setModel(settings.default_model);
   }, [settings]);
 
-  const cloud = engine === "elevenlabs";
-
-  const loadUsage = useCallback(async () => {
-    try {
-      setUsage(await api.elevenlabsUsage());
-      setUsageError(null);
-    } catch (e) {
-      setUsage(null);
-      setUsageError(e instanceof Error ? e.message : String(e));
-    }
-  }, []);
-
-  useEffect(() => {
-    if (cloud) loadUsage();
-  }, [cloud, loadUsage]);
+  const local = engine === "local";
+  const needsToken = engine !== "elevenlabs"; // pyannote on this Mac: Local and Groq
 
   // Suggest an output name from the audio unless the user typed one.
   useEffect(() => {
@@ -88,12 +59,13 @@ export default function FileTab({ settings }: { settings: Settings | null }) {
     if (job.status === "done" && job.transcript_id) {
       setTranscriptId(job.transcript_id);
       setJobId(null);
-      if (cloud) loadUsage();
     } else if (job.status === "failed") {
-      toast("error", job.error ?? "Transcription failed.");
+      const message = job.error ?? "Transcription failed.";
+      if (job.offer_local) setCloudFailure(message);
+      else toast("error", message);
       setJobId(null);
     }
-  }, [job, toast, cloud, loadUsage]);
+  }, [job, toast]);
 
   const pick = (f: File | null | undefined) => {
     if (!f) return;
@@ -126,14 +98,12 @@ export default function FileTab({ settings }: { settings: Settings | null }) {
 
     setSubmitting(true);
     setTranscriptId(null);
-    setOverBudget(null);
+    setCloudFailure(null);
     try {
       const started = await api.transcribeFile(form);
       setJobId(started.id);
     } catch (e) {
-      // 409 from ElevenLabs means the file won't fit this month's credits.
-      if (cloud && e instanceof ApiError && e.status === 409) setOverBudget(e.message);
-      else toast("error", e instanceof Error ? e.message : String(e));
+      toast("error", e instanceof Error ? e.message : String(e));
     } finally {
       setSubmitting(false);
     }
@@ -141,7 +111,7 @@ export default function FileTab({ settings }: { settings: Settings | null }) {
 
   const switchToLocal = () => {
     setEngine("local");
-    setOverBudget(null);
+    setCloudFailure(null);
   };
 
   return (
@@ -195,32 +165,15 @@ export default function FileTab({ settings }: { settings: Settings | null }) {
           />
         </label>
 
-        {settings?.elevenlabs && (
-          <div className={styles.engine}>
-            <label>
-              Engine
-              <select
-                value={engine}
-                onChange={(e) => {
-                  setEngine(e.target.value as Engine);
-                  setOverBudget(null);
-                }}
-              >
-                <option value="local">Local (Whisper)</option>
-                <option value="elevenlabs">ElevenLabs (high accuracy)</option>
-              </select>
-            </label>
-            {cloud && (
-              <span className={`hint ${usageError || (usage && usage.available_minutes < 1) ? "warn" : ""}`}>
-                {usageError
-                  ? `Couldn't check ElevenLabs credits: ${usageError}`
-                  : usage
-                    ? usageLine(usage)
-                    : "Checking ElevenLabs credits…"}
-              </span>
-            )}
-          </div>
-        )}
+        <EnginePicker
+          settings={settings}
+          engine={engine}
+          onChange={(e) => {
+            setEngine(e);
+            setCloudFailure(null);
+          }}
+          disabled={busy}
+        />
 
         <div className={layout.fields}>
           <label>
@@ -246,7 +199,7 @@ export default function FileTab({ settings }: { settings: Settings | null }) {
               disabled={!identify}
             />
           </label>
-          {!cloud && (
+          {local && (
             <label>
               Whisper model
               <select value={model} onChange={(e) => setModel(e.target.value)}>
@@ -263,7 +216,7 @@ export default function FileTab({ settings }: { settings: Settings | null }) {
         <label className={layout.check}>
           <input type="checkbox" checked={identify} onChange={(e) => setIdentify(e.target.checked)} />
           Identify speakers
-          {cloud ? (
+          {!needsToken ? (
             <span className="hint">ElevenLabs labels the speakers; no HF_TOKEN needed.</span>
           ) : (
             <span className={`hint ${identify && settings && !settings.hf_token ? "warn" : ""}`}>
@@ -278,14 +231,7 @@ export default function FileTab({ settings }: { settings: Settings | null }) {
           </button>
           {otherJobRunning && <span className="hint">Another transcription is running.</span>}
         </div>
-        {overBudget && (
-          <div className={styles.overBudget} role="alert">
-            <span>{overBudget}</span>
-            <button className="btn btn-small" onClick={switchToLocal}>
-              Use Local instead
-            </button>
-          </div>
-        )}
+        {cloudFailure && <OfferLocal message={cloudFailure} onUseLocal={switchToLocal} />}
         {job && job.status === "running" && <Progress job={job} />}
       </div>
 

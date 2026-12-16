@@ -1,0 +1,128 @@
+import { expect, type Page, test } from "@playwright/test";
+import { openApp, openTab, pickFile, transcriptView } from "./helpers";
+
+// The E2E server has HailIQ "set up" with a fake client (tests/e2e_server.py), so the
+// Groq and ElevenLabs engines are offered, but nothing is sent anywhere: stubs answer.
+// A name containing "nocredits" fails like HailIQ's 402, and "offline" like HailIQ
+// being unreachable.
+
+// Both tabs stay mounted; the role query sees only the one on screen.
+const engine = (page: Page) => page.getByRole("combobox", { name: "Engine" });
+/** Text on the tab that's on screen (the hidden tab may show the same hint). */
+const shown = (page: Page, text: string) => page.getByText(text).filter({ visible: true });
+const whisperModel = (page: Page) => page.getByRole("combobox", { name: "Whisper model" });
+
+/** Record a short call on the Record tab and stop it, ready for Finish. */
+async function recordAndStop(page: Page, session: string, myName: string) {
+  await page.getByLabel("Session name").fill(session);
+  await page.getByLabel("Your name in the transcript").fill(myName);
+  await page.getByRole("button", { name: "● Record" }).click();
+  await expect(page.getByText("Recording", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: /Stop/ }).click();
+  await expect(page.getByText("Stopped", { exact: true })).toBeVisible();
+}
+
+test.beforeEach(async ({ page }) => {
+  await openApp(page);
+});
+
+test("transcribe a file with Groq, then find it labeled in History", async ({ page }) => {
+  await openTab(page, "Transcribe a file");
+  await expect(engine(page)).toHaveValue("local");
+  await expect(shown(page, "Private: stays on this Mac.")).toBeVisible();
+  await expect(whisperModel(page)).toBeVisible();
+
+  await engine(page).selectOption("groq");
+  await expect(shown(page, "Free; the audio goes to Groq through HailIQ.")).toBeVisible();
+  await expect(whisperModel(page)).toHaveCount(0);
+
+  await pickFile(page, "e2e-groq-episode.mp3");
+  await page.getByRole("button", { name: "Transcribe", exact: true }).click();
+  await expect(page.getByText("Transcribing with Groq (this can take a few minutes)...")).toBeVisible();
+
+  const view = transcriptView(page);
+  await expect(view.getByRole("heading", { name: "e2e-groq-episode" })).toBeVisible({ timeout: 15_000 });
+  await expect(view.getByText("Welcome to e2e-groq-episode.mp3, via Groq.")).toBeVisible();
+
+  await openTab(page, "History");
+  const item = page.getByRole("list", { name: "Transcripts" }).getByRole("button", { name: /e2e-groq-episode/ });
+  await expect(item).toContainText("File · Groq");
+});
+
+test("transcribe a file with ElevenLabs, which labels the speakers", async ({ page }) => {
+  await openTab(page, "Transcribe a file");
+  await engine(page).selectOption("elevenlabs");
+  await expect(shown(page, "Higher accuracy; uses this month's ElevenLabs credits.")).toBeVisible();
+  await expect(page.getByText("ElevenLabs labels the speakers; no HF_TOKEN needed.")).toBeVisible();
+
+  await pickFile(page, "e2e-eleven-episode.mp3");
+  await page.getByRole("button", { name: "Transcribe", exact: true }).click();
+  const view = transcriptView(page);
+  await expect(view.getByText("Welcome to e2e-eleven-episode.mp3, via ElevenLabs.")).toBeVisible({ timeout: 15_000 });
+  await expect(view.getByRole("button", { name: "Speaker 1" })).toBeVisible();
+
+  await openTab(page, "History");
+  const item = page.getByRole("list", { name: "Transcripts" }).getByRole("button", { name: /e2e-eleven-episode/ });
+  await expect(item).toContainText("File · ElevenLabs");
+});
+
+test("out of ElevenLabs credits: Local is offered, and nothing reruns until asked", async ({ page }) => {
+  await openTab(page, "Transcribe a file");
+  await engine(page).selectOption("elevenlabs");
+  await pickFile(page, "nocredits-episode.mp3");
+  await page.getByRole("button", { name: "Transcribe", exact: true }).click();
+
+  const failure = page.getByRole("alert").filter({ hasText: "credits left" });
+  await expect(failure).toContainText("ElevenLabs has 120 credits left this month; this file needs about 2,000.", {
+    timeout: 15_000,
+  });
+  await page.getByRole("button", { name: "Use Local instead" }).click();
+  await expect(engine(page)).toHaveValue("local");
+  await expect(failure).toHaveCount(0);
+  await expect(whisperModel(page)).toBeVisible();
+  await expect(page.getByRole("progressbar")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Transcribe", exact: true }).click();
+  await expect(transcriptView(page).getByText("Welcome to nocredits-episode.mp3.")).toBeVisible({ timeout: 15_000 });
+});
+
+test("record a call and finish it with ElevenLabs", async ({ page }) => {
+  await engine(page).selectOption("elevenlabs");
+  await expect(whisperModel(page)).toHaveCount(0);
+  await recordAndStop(page, "E2E cloud call", "Bob");
+  await page.getByRole("button", { name: /Finish/ }).click();
+  await expect(page.getByText("Sending Bob to ElevenLabs...")).toBeVisible();
+
+  const view = transcriptView(page);
+  await expect(view.getByRole("heading", { name: "E2E cloud call" })).toBeVisible({ timeout: 15_000 });
+  await expect(view.getByRole("button", { name: "Bob" })).toBeVisible();
+
+  await openTab(page, "History");
+  const item = page.getByRole("list", { name: "Transcripts" }).getByRole("button", { name: /E2E cloud call/ });
+  await expect(item).toContainText("Call · ElevenLabs");
+});
+
+test("HailIQ down while finishing a call: switch to Local and finish again", async ({ page }) => {
+  await engine(page).selectOption("groq");
+  await recordAndStop(page, "E2E offline call", "Offline Bob");
+  await page.getByRole("button", { name: /Finish/ }).click();
+
+  const failure = page.getByRole("alert").filter({ hasText: "Couldn't reach HailIQ" });
+  await expect(failure).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText("Stopped", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Use Local instead" }).click();
+  await expect(engine(page)).toHaveValue("local");
+  await expect(failure).toHaveCount(0);
+
+  await page.getByRole("button", { name: /Finish/ }).click();
+  await expect(transcriptView(page).getByRole("heading", { name: "E2E offline call" })).toBeVisible({ timeout: 15_000 });
+});
+
+test("the engine is remembered across tabs and reloads", async ({ page }) => {
+  await engine(page).selectOption("groq");
+  await openTab(page, "Transcribe a file");
+  await expect(engine(page)).toHaveValue("groq");
+  await page.reload();
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible();
+  await expect(engine(page)).toHaveValue("groq");
+});

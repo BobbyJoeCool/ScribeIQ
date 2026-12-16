@@ -7,6 +7,9 @@ Transcribe one audio file or URL:
 Transcribe a recorded call (the two tracks the recorder saves):
     python transcribe.py --me call_me.wav --them call_them.wav [--their-count 3]
 
+Add --engine groq or --engine elevenlabs to send the audio through HailIQ
+(HAILIQ_URL and HAILIQ_KEY in .env) instead of running Whisper on this Mac.
+
 Transcripts are written to Outputs/transcripts in this project (or SCRIBEIQ_HOME)
 as .txt and .md (plus a .json the app uses for History and renaming), never
 overwriting an earlier one.
@@ -30,7 +33,10 @@ def main():
     parser.add_argument("--speakers", type=int, help="File mode: expected number of voices")
     parser.add_argument("--no-diarize", action="store_true",
                         help="File mode: skip speaker labels (no HF_TOKEN needed)")
-    parser.add_argument("--model", choices=list(pipeline.MODEL_REPOS), default="large-v3")
+    parser.add_argument("--model", choices=list(pipeline.MODEL_REPOS), default="large-v3",
+                        help="Whisper model for --engine local")
+    parser.add_argument("--engine", choices=list(pipeline.ENGINES), default="local",
+                        help="local (this Mac), groq or elevenlabs (both through HailIQ)")
     parser.add_argument("--out", help="Output name without extension")
     parser.add_argument("--out-dir", type=Path, default=config.TRANSCRIPTS_DIR)
     args = parser.parse_args()
@@ -46,20 +52,25 @@ def main():
         if call_mode:
             title = args.out or args.me.stem.removesuffix("_me")
             session_path = args.me.with_name(f"{title}_session.json")
-            segments = calls.transcribe_call(
+            result = calls.transcribe_call(
                 args.me, args.them, my_name=args.my_name, their_count=args.their_count,
                 model=args.model, session_path=session_path,
-                progress=lambda f, desc: print(desc, flush=True))
+                progress=lambda f, desc: print(desc, flush=True), engine=args.engine)
+            segments, used = pipeline.unpack(result, args.model)
             session = calls.load_session(session_path)
             record = store.save(title, segments, labeled=True, kind="call",
-                                duration=session.get("duration"), source=session.get("source"))
+                                duration=session.get("duration"), source=session.get("source"),
+                                engine=args.engine, model=used)
         else:
             title = args.out or pipeline.source_name(args.audio)
-            segments = pipeline.transcribe_source(
+            result = pipeline.transcribe_source(
                 args.audio, model=args.model, identify_speakers=not args.no_diarize,
-                num_speakers=args.speakers, progress=lambda f, desc: print(desc, flush=True))
+                num_speakers=args.speakers, progress=lambda f, desc: print(desc, flush=True),
+                engine=args.engine)
+            segments, used = pipeline.unpack(result, args.model)
             record = store.save(title, segments, labeled=not args.no_diarize, kind="file",
-                                source=args.audio if pipeline.is_url(args.audio) else None)
+                                source=args.audio if pipeline.is_url(args.audio) else None,
+                                engine=args.engine, model=used)
     except pipeline.PipelineError as e:
         raise SystemExit(f"Error: {e}")
 

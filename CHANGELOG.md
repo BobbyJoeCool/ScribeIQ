@@ -4,6 +4,44 @@ All notable changes to ScribeIQ are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/); the version lives in
 `frontend/package.json` and `scribeiq/__init__.py`.
 
+## [1.2.0] - 2026-12-16
+
+### Added
+
+- **Groq and ElevenLabs engines, through HailIQ.** With `HAILIQ_KEY` in `.env`,
+  an **Engine** picker on both tabs offers **Local**, **Groq** and
+  **ElevenLabs**. Groq is free and fast, and pyannote still finds the speakers
+  on this Mac; ElevenLabs is the most accurate and labels the speakers itself.
+  Local stays the default, the picker stays hidden until HailIQ is set up, and
+  the choice is remembered for both tabs.
+- **Calls can use the cloud engines too**, not only files. Each track is sent
+  separately, so your lines are still labeled by track. On Groq, long silences
+  are cut out of each track first (Whisper invents text in silence) and the
+  timestamps mapped back.
+- **Long files on Groq are sent in parts** and stitched back together, so a
+  file of any length works. ElevenLabs takes up to about 2 h 15 min and says so
+  for anything longer.
+- **Use Local instead.** When a cloud engine fails in a way Local can fix
+  (HailIQ unreachable, out of ElevenLabs credits, the provider down), ScribeIQ
+  says why and offers to switch to Local. Nothing reruns on its own.
+- `transcribe.py --engine local|groq|elevenlabs`.
+- Each saved transcript records the model that made it, and History labels
+  Groq transcripts as well as ElevenLabs ones.
+
+### Changed
+
+- **ElevenLabs now goes through HailIQ**, which holds the key and checks the
+  month's credits before each upload, so ScribeIQ no longer needs an
+  ElevenLabs key of its own. `ELEVENLABS_API_KEY` and the
+  `SCRIBEIQ_ELEVENLABS_*` settings are no longer read; if the old key is still
+  in `.env`, ScribeIQ says once that it can be deleted.
+- Audio is compressed to mono Opus before any upload.
+
+### Removed
+
+- The credits-left line under the ElevenLabs engine. HailIQ's dashboard shows
+  the balance, and a file that won't fit is refused with HailIQ's message.
+
 ## [1.1.0] - 2026-12-03
 
 ### Added

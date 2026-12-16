@@ -73,8 +73,12 @@ export const settings: Settings = {
   my_name: "Me",
   hf_token: true,
   default_session_name: "2026-11-18_0930",
-  elevenlabs: false,
+  engines: ["local"],
+  legacy_elevenlabs_key: false,
 };
+
+/** Settings with HailIQ set up: all three engines on offer. */
+export const cloudSettings: Settings = { ...settings, engines: ["local", "groq", "elevenlabs"] };
 
 const BUTTONS: Record<Snapshot["state"], Snapshot["buttons"]> = {
   Idle: { record: true, pause: false, stop: false, finish: false },
