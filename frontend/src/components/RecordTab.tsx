@@ -1,3 +1,8 @@
+/**
+ * Recording setup, recorder controls, live meters, and call transcription results.
+ * @module
+ */
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, formatClock, type AppChoice, type Settings } from "../api";
 import { useLive } from "../live";
@@ -10,6 +15,13 @@ import styles from "./RecordTab.module.css";
 import layout from "./layout.module.css";
 import TranscriptView from "./TranscriptView";
 
+/**
+ * Manage a capture session and its transcription using the shared live recorder state.
+ *
+ * @param props - Recording tab props.
+ * @param props.settings - Recording defaults and available engines, if loaded.
+ * @returns The recording form, capture controls, and any finished transcript.
+ */
 export default function RecordTab({ settings }: { settings: Settings | null }) {
   const { snapshot, setSnapshot } = useLive();
   const run = useAction();
@@ -25,7 +37,7 @@ export default function RecordTab({ settings }: { settings: Settings | null }) {
   const [cloudFailure, setCloudFailure] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
 
-  // Fill defaults once settings arrive.
+  /** Fill suggested names without replacing names already typed into the form. */
   useEffect(() => {
     if (!settings) return;
     setName((n) => n || settings.default_session_name);
@@ -33,6 +45,12 @@ export default function RecordTab({ settings }: { settings: Settings | null }) {
     setModel(settings.default_model);
   }, [settings]);
 
+  /**
+   * Update the audio source menu from the running apps reported by the helper.
+   *
+   * @param keepSelection - Whether to preserve a selected source that remains available.
+   * @returns A promise that settles after the refresh attempt.
+   */
   const refreshApps = useCallback(
     async (keepSelection: boolean) => {
       const result = await run(api.apps);
@@ -44,13 +62,14 @@ export default function RecordTab({ settings }: { settings: Settings | null }) {
     },
     [run],
   );
+  /** Load the available sources and select the default on mount. */
   useEffect(() => {
     refreshApps(false);
   }, [refreshApps]);
 
-  // Report a failed Finish once, then let the user retry.
   const reportedJob = useRef<string | null>(null);
   const job = snapshot?.job;
+  /** Report a failed call job once even if the live feed repeats its status. */
   useEffect(() => {
     if (job?.kind === "call" && job.status === "failed" && reportedJob.current !== job.id) {
       reportedJob.current = job.id;
@@ -60,18 +79,30 @@ export default function RecordTab({ settings }: { settings: Settings | null }) {
     }
   }, [job, toast]);
 
-  // A finished session's name is used up; offer a fresh timestamp for the next one.
+  /**
+   * Fetch and apply a new server-generated session name.
+   *
+   * @returns A promise that settles after the settings request.
+   */
   const newSessionName = useCallback(
     () => api.settings().then((s) => setName(s.default_session_name)).catch(() => {}),
     [],
   );
   const state = snapshot?.state;
+  /** Offer a fresh timestamp for the next recording after a session finishes. */
   useEffect(() => {
     if (state === "Done") newSessionName();
   }, [state, newSessionName]);
 
   if (!snapshot) return <p className="hint">Connecting…</p>;
 
+  /**
+   * Run a recording action with controls disabled and apply any returned session snapshot
+   * immediately.
+   *
+   * @param fn - API call for the recording action.
+   * @returns A promise for the action result, or undefined after a reported failure.
+   */
   const act = async (fn: () => Promise<unknown>) => {
     setPending(true);
     try {
@@ -83,14 +114,35 @@ export default function RecordTab({ settings }: { settings: Settings | null }) {
     }
   };
 
+  /**
+   * Start the selected capture and show the headphone tip after it succeeds.
+   *
+   * @returns A promise that settles after the request.
+   */
   const onRecord = async () => {
     const started = await act(() => api.record(name, app));
     if (started) toast("info", "Recording. Wear headphones, or the other side bleeds into your mic track.");
   };
+  /**
+   * Toggle pause or resume based on the latest recording state.
+   *
+   * @returns A promise for the session update, or undefined after a reported failure.
+   */
   const onPauseResume = () => act(snapshot.state === "Paused" ? api.resume : api.pause);
+  /**
+   * Stop the current capture so the helper can save the audio.
+   *
+   * @returns A promise for the stopped session snapshot, or undefined after a reported failure.
+   */
   const onStop = () => act(api.stop);
+  /**
+   * Queue transcription and refresh the session on success.
+   *
+   * @returns A promise that settles after the job request.
+   */
   const onFinish = async () => {
     setCloudFailure(null);
+    // Finish responds with a job, so fetch a snapshot for the new session state.
     if (await act(() => api.finish(myName, theirCount, model, engine))) {
       api.session().then(setSnapshot).catch(() => {});
     }
@@ -101,6 +153,11 @@ export default function RecordTab({ settings }: { settings: Settings | null }) {
   const callJob = job?.kind === "call" && job.status === "running" ? job : null;
   const cloudOffered = (settings?.engines.length ?? 1) > 1;
   const needsToken = engine !== "elevenlabs"; // pyannote on this Mac: Local and Groq
+  /**
+   * Change the engine for the next attempt and dismiss the previous cloud error.
+   *
+   * @param next - Engine to select.
+   */
   const pickEngine = (next: typeof engine) => {
     setEngine(next);
     setCloudFailure(null);

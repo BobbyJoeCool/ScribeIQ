@@ -1,3 +1,8 @@
+/**
+ * Browser coverage for recorder failures, vanished sources, and the ability to try again.
+ * @module
+ */
+
 import { expect, test } from "@playwright/test";
 import { openApp } from "./helpers";
 

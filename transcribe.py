@@ -23,6 +23,14 @@ from scribeiq.transcripts import TranscriptStore
 
 
 def main():
+    """Parse transcription flags, run the selected engine, and save and print the output
+    paths. Local jobs run models on this Mac, and cloud jobs upload audio through
+    HailIQ.
+
+    Raises:
+        SystemExit: Argument validation failed or the pipeline reported an error.
+        OSError: An output file could not be written.
+    """
     parser = argparse.ArgumentParser(description="Transcribe audio or a recorded call.")
     parser.add_argument("audio", nargs="?", help="URL or path of an audio file")
     parser.add_argument("--me", type=Path, help="Call mode: your microphone track")

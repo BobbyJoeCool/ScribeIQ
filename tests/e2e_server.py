@@ -44,10 +44,19 @@ STEP_DELAY = 0.5  # seconds per stubbed step, so progress is visible
 
 
 class NotEnabled(SystemExit):
+    """Indicate that the test server was invoked without its opt-in flag."""
     pass
 
 
 def require_enabled(environ=os.environ) -> None:
+    """Check for explicit opt-in before starting the stubbed server.
+
+    Args:
+        environ: Environment mapping to inspect.
+
+    Raises:
+        NotEnabled: SCRIBEIQ_E2E is absent or differs from "1".
+    """
     if environ.get(ENABLE_VAR) != "1":
         raise NotEnabled(f"The E2E server uses a fake recorder and fake transcription. "
                          f"Set {ENABLE_VAR}=1 to run it; for real use run app.py.")
@@ -63,7 +72,15 @@ class FakeHailIQ:
 
 
 def cloud_failure(name: str, engine: str):
-    """The HailIQ failures the E2E suite checks, picked by a word in the name."""
+    """The HailIQ failures the E2E suite checks, picked by a word in the name.
+
+    Args:
+        name: Lowercase fixture name that may contain a failure trigger.
+        engine: Cloud engine used by the job.
+
+    Returns:
+        The simulated failure, or None for an ordinary fixture name.
+    """
     if "nocredits" in name:
         return hailiq.http_error(_Reply402(), hailiq.NAMES[engine])
     if "offline" in name:
@@ -74,16 +91,43 @@ def cloud_failure(name: str, engine: str):
 
 
 class _Reply402:
+    """Supply a fixed out-of-credits response to the real HailIQ error parser."""
     status_code = 402
 
     @staticmethod
     def json():
+        """Return the fixture response body.
+
+        Returns:
+            A gateway error with the available and required credits.
+        """
         return {"error": {"message": "ElevenLabs has 120 credits left this month; this file "
                                      "needs about 2,000."}}
 
 
 def stub_call(me_wav, them_wav, *, my_name, their_count, model, session_path, progress,
               engine="local", client=None):
+    """Simulate the call pipeline with progress updates, fixed dialogue, and any recorded
+    pause markers.
+
+    Args:
+        me_wav: Microphone WAV path accepted to match the production runner.
+        them_wav: Remote WAV path accepted to match the production runner.
+        my_name: Name to use for the microphone speaker. Also supplies cloud failure
+            triggers.
+        their_count: Expected remote speaker count, used to choose the fixture labels.
+        model: Whisper model accepted to match the production runner.
+        session_path: Optional path to session metadata containing pause markers.
+        progress: Callback receiving completion fraction and status text.
+        engine: Engine to simulate.
+        client: Optional gateway client accepted to match the production runner.
+
+    Returns:
+        Fixed segments for Local, or a pipeline.Result for a cloud engine.
+
+    Raises:
+        hailiq.HailIQError: The speaker name triggers a simulated gateway failure.
+    """
     via = hailiq.NAMES.get(engine)
     steps = (((0.05, f"Sending {my_name} to {via}..."), (0.45, "Sending the other side..."))
              if via else
@@ -106,6 +150,24 @@ def stub_call(me_wav, them_wav, *, my_name, their_count, model, session_path, pr
 
 def stub_file(source, *, model, identify_speakers, num_speakers, progress, engine="local",
               client=None):
+    """Simulate file transcription with timed progress and deterministic dialogue.
+
+    Args:
+        source: File path or URL whose name controls the test output.
+        model: Whisper model shown in Local progress text.
+        identify_speakers: Whether to include speaker labels in the fixture.
+        num_speakers: Speaker count accepted to match the production runner.
+        progress: Callback receiving completion fraction and status text.
+        engine: Engine to simulate.
+        client: Optional gateway client accepted to match the production runner.
+
+    Returns:
+        Fixed segments for Local, or a pipeline.Result for a cloud engine.
+
+    Raises:
+        pipeline.PipelineError: The source name triggers an unreadable-audio or gateway
+            failure.
+    """
     name = Path(source).name
     via = hailiq.NAMES.get(engine)
     if via:
@@ -132,6 +194,14 @@ def stub_file(source, *, model, identify_speakers, num_speakers, progress, engin
 
 
 def seed(store: TranscriptStore) -> None:
+    """Write one call and one file transcript so History has deterministic entries.
+
+    Args:
+        store: Store in the isolated test directory.
+
+    Raises:
+        OSError: The seed files could not be written.
+    """
     store.save("Seeded team call", [
         {"start": 0.0, "end": 2.0, "text": "Morning, everyone.", "speaker": "Me"},
         {"start": 2.5, "end": 4.0, "text": "Morning!", "speaker": "Speaker 1"},
@@ -144,7 +214,18 @@ FAKE_HF_TOKEN = "e2e-not-a-real-token"
 
 
 def build_app(data_dir: Path):
-    """The app with every slow or real-world piece swapped for a fake."""
+    """Configure the app to use test credentials, a fake helper, and stubbed
+    transcription. Seed transcripts in the test directory before serving requests.
+
+    Args:
+        data_dir: Root for recordings, transcripts, and Trash created during the test.
+
+    Returns:
+        The FastAPI app for Playwright.
+
+    Raises:
+        OSError: The seed files could not be written.
+    """
     # Always the fake: .env may leave HF_TOKEN blank or hold a real one (#6).
     os.environ["HF_TOKEN"] = FAKE_HF_TOKEN  # group calls pass the check
     # .env may still hold the old ELEVENLABS_API_KEY; its one-time notice would be an extra toast.
@@ -159,6 +240,15 @@ def build_app(data_dir: Path):
 
 
 def main(argv=None) -> None:
+    """Start the loopback test server with disposable output directories.
+
+    Args:
+        argv: Arguments to parse, taken from the command line when omitted.
+
+    Raises:
+        SystemExit: Test mode is disabled, arguments are invalid, the frontend needs
+            building, or the server fails to start.
+    """
     require_enabled()
     parser = argparse.ArgumentParser(description="ScribeIQ server for E2E tests.")
     parser.add_argument("--port", type=int, default=8799)

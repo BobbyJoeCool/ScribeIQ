@@ -12,7 +12,14 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 def load_dotenv(path: Path = PROJECT_ROOT / ".env") -> None:
     """Minimal .env reader: KEY=value lines, # comments. Real environment
-    variables win over the file, so an exported HF_TOKEN is never overwritten."""
+    variables win over the file, so an exported HF_TOKEN is never overwritten.
+
+    Args:
+        path: Environment file to read, if present.
+
+    Raises:
+        OSError: The file exists but cannot be read.
+    """
     if not path.exists():
         return
     for line in path.read_text().splitlines():

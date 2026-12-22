@@ -1,4 +1,9 @@
 /// <reference types="vitest/config" />
+/**
+ * Vite development proxy, React build configuration, and Vitest setup.
+ * @module
+ */
+
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 

@@ -1,23 +1,23 @@
-// ScribeRecorder: captures the microphone and system (or one app's) audio into
-// two synced WAV files using ScreenCaptureKit. No virtual audio devices needed.
-//
-// Launched by the Python app as a subprocess.
-//
-//   scribe-recorder --out-dir <dir> --name <base> [--app <bundle id>]
-//   scribe-recorder --list-apps
-//
-// --app records only that app's audio for the "them" track; without it, all
-// system audio is recorded. --list-apps prints one "APP <bundle id>\t<name>"
-// line per running regular app and exits (no permission needed).
-//
-// stdin  (one command per line): pause | resume | stop
-//        EOF on stdin is treated as "stop", so a crashed parent never leaves
-//        this process recording in the background.
-// stdout (one status per line):  READY | RECORDING | PAUSED
-//                                LEVEL <me 0-1> <them 0-1>
-//                                SAVED <me_path> <them_path>
-//                                ERROR <message>
-// exit codes: 0 saved, 1 other error, 2 permission missing, 3 app not running
+/// ScribeRecorder: captures the microphone and system (or one app's) audio into
+/// two synced WAV files using ScreenCaptureKit. No virtual audio devices needed.
+///
+/// Launched by the Python app as a subprocess.
+///
+///   scribe-recorder --out-dir <dir> --name <base> [--app <bundle id>]
+///   scribe-recorder --list-apps
+///
+/// --app selects an app for the "them" track. The default is all system audio.
+/// --list-apps prints one "APP <bundle id>\t<name>"
+/// line per running regular app and exits (no permission needed).
+///
+/// stdin  (one command per line): pause | resume | stop
+///        EOF on stdin is treated as "stop", so a crashed parent never leaves
+///        this process recording in the background.
+/// stdout (one status per line):  READY | RECORDING | PAUSED
+///                                LEVEL <me 0-1> <them 0-1>
+///                                SAVED <me_path> <them_path>
+///                                ERROR <message>
+/// exit codes: 0 saved, 1 other error, 2 permission missing, 3 app not running
 
 import AppKit
 import AVFoundation
@@ -28,11 +28,18 @@ import ScreenCaptureKit
 
 setvbuf(stdout, nil, _IOLBF, 0)
 
+/// Send one status line to the parent process and flush stdout so it can react immediately.
+/// - Parameter line: Complete recorder protocol line.
 func emit(_ line: String) {
     print(line)
     fflush(stdout)
 }
 
+/// Tell the parent process what failed and terminate the helper.
+/// - Parameters:
+///   - message: User-readable error text.
+///   - code: Process exit status for the failure.
+/// - Returns: Never returns because the helper exits.
 func fail(_ message: String, code: Int32) -> Never {
     emit("ERROR \(message)")
     exit(code)
@@ -42,7 +49,7 @@ func fail(_ message: String, code: Int32) -> Never {
 
 /// Writes one track and keeps it on the shared session timeline: gaps (e.g. no
 /// buffers while nobody is talking) are filled with silence so both files stay
-/// the same length and aligned sample-for-sample.
+/// aligned on the same recording timeline.
 final class Track {
     let url: URL
     private var file: AVAudioFile?
@@ -50,8 +57,15 @@ final class Track {
     private(set) var framesWritten: AVAudioFramePosition = 0
     private(set) var peak: Float = 0
 
+    /// Set the destination for a track. The WAV opens when its first buffer arrives.
+    /// - Parameter url: Path to the output WAV.
     init(url: URL) { self.url = url }
 
+    /// Append a capture buffer, opening the WAV and filling gaps over 50 ms with silence.
+    /// - Parameters:
+    ///   - buffer: Samples from the microphone or system audio stream.
+    ///   - t: Start time in seconds on the shared recording timeline.
+    /// - Throws: An audio file creation or write error.
     func write(_ buffer: AVAudioPCMBuffer, atSeconds t: Double) throws {
         if file == nil {
             format = buffer.format
@@ -69,7 +83,7 @@ final class Track {
         }
         guard let file, let format, buffer.format == format else { return }
 
-        // Pad with silence if this buffer starts later than where the file ends.
+        // Tolerate small timing variations between adjacent buffers.
         let expected = AVAudioFramePosition(max(0, t) * format.sampleRate)
         let gap = expected - framesWritten
         if gap > AVAudioFramePosition(format.sampleRate * 0.05) {
@@ -80,20 +94,32 @@ final class Track {
         peak = max(peak, Track.peak(of: buffer))
     }
 
-    /// Pads the end so both tracks finish at the same time.
+    /// Pad the end with silence so both tracks finish at the same time.
+    /// - Parameter seconds: Desired total recording duration in seconds.
+    /// - Throws: An audio file write error.
     func padTo(seconds: Double) throws {
         guard let file, let format else { return }
         let gap = AVAudioFramePosition(seconds * format.sampleRate) - framesWritten
         if gap > 0 { try writeSilence(frames: gap, to: file, format: format) }
     }
 
+    /// Return the highest level since the last meter update and reset the saved peak.
+    /// - Returns: Peak amplitude for the reporting interval, from zero to one.
     func takePeak() -> Float { defer { peak = 0 }; return peak }
 
-    func close() { file = nil }  // AVAudioFile finalizes the WAV header on release
+    /// Release the audio file so AVAudioFile can finalize its WAV header.
+    func close() { file = nil }
 
+    /// Write zero-filled frames in chunks and advance the track's position.
+    /// - Parameters:
+    ///   - frames: Number of silence frames to append.
+    ///   - file: Open WAV to write to.
+    ///   - format: PCM format expected by the file.
+    /// - Throws: An audio file write error.
     private func writeSilence(frames: AVAudioFramePosition, to file: AVAudioFile,
                               format: AVAudioFormat) throws {
         var remaining = frames
+        // Reuse one buffer so a long stretch of silence needs no large allocation.
         let chunk: AVAudioFrameCount = 4096
         guard let silence = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: chunk) else { return }
         while remaining > 0 {
@@ -112,6 +138,8 @@ final class Track {
     /// system audio as float, so every sample format has to be handled (the
     /// float-only version read 0 for the mic). Interleaved buffers expose all
     /// samples through channel 0, so walk frames * channels there.
+    /// - Parameter buffer: PCM audio whose amplitude is measured.
+    /// - Returns: Largest absolute sample amplitude, normalized to zero through one.
     static func peak(of buffer: AVAudioPCMBuffer) -> Float {
         let fmt = buffer.format
         let frames = Int(buffer.frameLength)
@@ -123,6 +151,7 @@ final class Track {
             for c in 0..<lanes { for i in 0..<perLane { p = max(p, abs(data[c][i])) } }
         } else if let data = buffer.int16ChannelData {
             var m: Int32 = 0
+            // Widen samples before taking their absolute value so the lowest PCM value fits.
             for c in 0..<lanes { for i in 0..<perLane { m = max(m, abs(Int32(data[c][i]))) } }
             p = Float(m) / 32768
         } else if let data = buffer.int32ChannelData {
@@ -134,6 +163,9 @@ final class Track {
     }
 }
 
+/// Copy a ScreenCaptureKit audio sample into a buffer that AVAudioFile can write.
+/// - Parameter sampleBuffer: Core Media audio sample from the stream.
+/// - Returns: The converted PCM buffer, or nil when empty, invalid, or unreadable.
 func pcmBuffer(from sampleBuffer: CMSampleBuffer) -> AVAudioPCMBuffer? {
     guard let desc = CMSampleBufferGetFormatDescription(sampleBuffer),
           let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc),
@@ -147,12 +179,15 @@ func pcmBuffer(from sampleBuffer: CMSampleBuffer) -> AVAudioPCMBuffer? {
     return status == noErr ? buffer : nil
 }
 
+/// Read the host clock used by the capture timestamps.
+/// - Returns: Monotonic host time in seconds.
 func hostSeconds() -> Double {
     CMClockGetTime(CMClockGetHostTimeClock()).seconds
 }
 
 // MARK: - Recorder
 
+/// Route microphone and system audio to separate tracks on a shared, pause-aware timeline.
 final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
     let me: Track
     let them: Track
@@ -166,17 +201,26 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
     private var pausedAt: Double?
     private var stopped = false
 
+    /// Prepare the two track destinations and remember the selected audio source.
+    /// - Parameters:
+    ///   - outDir: Destination directory for the WAV files.
+    ///   - name: Common filename stem for the two tracks.
+    ///   - appBundleID: Selected app's bundle ID, or nil for all system audio.
     init(outDir: URL, name: String, appBundleID: String?) {
         me = Track(url: outDir.appendingPathComponent("\(name)_me.wav"))
         them = Track(url: outDir.appendingPathComponent("\(name)_them.wav"))
         self.appBundleID = appBundleID
     }
 
+    /// Start ScreenCaptureKit capture and attach microphone and system audio callbacks.
+    /// The helper exits with an error if there is no display or the selected app is absent.
+    /// - Throws: An error while discovering available content, attaching outputs, or starting capture.
     func start() async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(
             false, onScreenWindowsOnly: false)
         guard let display = content.displays.first else { fail("No display found", code: 1) }
 
+        // Apply the app filter to system audio. The microphone has its own stream output.
         let filter: SCContentFilter
         if let bundleID = appBundleID {
             let apps = content.applications.filter { $0.bundleIdentifier == bundleID }
@@ -206,6 +250,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         self.stream = stream
     }
 
+    /// Suspend writes on the audio queue and tell the parent process that capture is paused.
     func pause() {
         queue.async {
             guard self.pausedAt == nil, !self.stopped else { return }
@@ -214,6 +259,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
+    /// Resume writes on the audio queue and subtract the pause from later recording timestamps.
     func resume() {
         queue.async {
             guard let p = self.pausedAt, !self.stopped else { return }
@@ -223,8 +269,10 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
+    /// Stop capture, pad both open tracks to the same end time, and close their WAV files.
     func stop() async {
         try? await stream?.stopCapture()
+        // Finish queued audio writes before closing the files.
         queue.sync {
             stopped = true
             if let start = startTime {
@@ -237,6 +285,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
+    /// Emit and reset each track's peak level on the audio queue.
     func reportLevels() {
         queue.async {
             guard !self.stopped else { return }
@@ -244,7 +293,11 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
-    // SCStreamOutput
+    /// Route valid audio buffers to their track and align them to the shared recording clock.
+    /// - Parameters:
+    ///   - stream: ScreenCaptureKit stream providing the sample.
+    ///   - sampleBuffer: Buffer carrying audio and its host-clock timestamp.
+    ///   - type: Output category used to choose the microphone or system track.
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer,
                 of type: SCStreamOutputType) {
         guard !stopped, pausedAt == nil, sampleBuffer.isValid else { return }
@@ -255,6 +308,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         default: return
         }
         let pts = sampleBuffer.presentationTimeStamp.seconds
+        // Both tracks use the first audio timestamp, even if one starts later.
         if startTime == nil { startTime = pts }
         // Buffers that straddle a pause boundary land slightly early; harmless.
         let t = pts - (startTime ?? pts) - pausedTotal
@@ -266,7 +320,10 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
-    // SCStreamDelegate
+    /// Notify the parent that capture failed, close the WAV files, and exit with an error status.
+    /// - Parameters:
+    ///   - stream: ScreenCaptureKit stream that stopped.
+    ///   - error: Capture failure to report.
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         emit("ERROR Capture stopped: \(error.localizedDescription)")
         Task { await self.stop(); exit(1) }
@@ -293,12 +350,16 @@ while let arg = args.next() {
 }
 
 /// Running apps that show in the Dock. NSWorkspace needs no permission.
+/// - Returns: Regular running apps with bundle identifiers.
 func runningRegularApps() -> [NSRunningApplication] {
     NSWorkspace.shared.runningApplications.filter {
         $0.activationPolicy == .regular && $0.bundleIdentifier != nil
     }
 }
 
+/// Look up the display name used in errors for a particular app.
+/// - Parameter bundleID: Bundle identifier of the selected app.
+/// - Returns: Localized app name when available, or the bundle ID.
 func appName(_ bundleID: String) -> String {
     runningRegularApps().first { $0.bundleIdentifier == bundleID }?.localizedName ?? bundleID
 }
@@ -325,6 +386,8 @@ if !CGPreflightScreenCaptureAccess() {
          + "then restart the app that launched ScribeIQ.", code: 2)
 }
 
+/// Check microphone access and show the macOS permission prompt if necessary.
+/// - Returns: True when the helper is authorized to capture microphone audio.
 func microphoneAllowed() async -> Bool {
     switch AVCaptureDevice.authorizationStatus(for: .audio) {
     case .authorized: return true
@@ -340,7 +403,9 @@ let finishing = NSLock()
 var didFinish = false
 var levelTimer: DispatchSourceTimer?
 
+/// Handle a stop request once, finalize the WAV files, report their paths, and exit.
 func finish() {
+    // A command, EOF, and signals can arrive at the same time.
     finishing.lock()
     if didFinish { finishing.unlock(); return }
     didFinish = true
@@ -352,6 +417,7 @@ func finish() {
     }
 }
 
+// Dispatch sources handle signals so the process can save before exiting.
 signal(SIGINT, SIG_IGN)
 signal(SIGTERM, SIG_IGN)
 let sigint = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)

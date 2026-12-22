@@ -1,3 +1,5 @@
+/* Recording setup, capture status, elapsed clock, and audio meters. */
+
 .setup {
   display: flex;
   flex-direction: column;
@@ -19,6 +21,7 @@
 .clock {
   font-size: 44px;
   font-weight: 300;
+  /* Equal-width digits keep the clock steady as it ticks. */
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.02em;
   line-height: 1;

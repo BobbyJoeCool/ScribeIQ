@@ -19,7 +19,9 @@ from tests import e2e_server  # noqa: E402
 
 
 class EnableTests(unittest.TestCase):
+    """Check explicit opt-in and isolation from the normal server."""
     def test_refuses_without_the_env_var(self):
+        """Refuse startup unless SCRIBEIQ_E2E is exactly 1."""
         for env in ({}, {"SCRIBEIQ_E2E": ""}, {"SCRIBEIQ_E2E": "0"}, {"SCRIBEIQ_E2E": "true"}):
             with self.subTest(env=env), mock.patch.dict(os.environ, env, clear=True):
                 with self.assertRaises(SystemExit) as ctx:
@@ -27,9 +29,11 @@ class EnableTests(unittest.TestCase):
                 self.assertIn("SCRIBEIQ_E2E=1", str(ctx.exception.code))
 
     def test_allows_with_the_env_var(self):
+        """Accept explicit opt-in to the test server."""
         e2e_server.require_enabled({"SCRIBEIQ_E2E": "1"})
 
     def test_real_app_never_uses_the_fakes(self):
+        """Keep production app setup independent of the test fakes."""
         from scribeiq import api, calls, hailiq, pipeline
         app = api.create_app(serve_frontend=False)
         self.assertNotEqual(app.state.studio.recorder_bin, e2e_server.FAKE_RECORDER)
@@ -39,7 +43,9 @@ class EnableTests(unittest.TestCase):
 
 
 class StubAppTests(unittest.TestCase):
+    """Exercise the fake recorder and transcription routes Playwright depends on."""
     def setUp(self):
+        """Build the test app in a temporary directory with progress delays disabled."""
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         env = mock.patch.dict(os.environ, {})
@@ -52,6 +58,17 @@ class StubAppTests(unittest.TestCase):
                                  base_url="http://127.0.0.1")
 
     def wait(self, job_id):
+        """Poll the test job until it reaches a terminal state.
+
+        Args:
+            job_id: ID of the test job to poll.
+
+        Returns:
+            The completed or failed job payload.
+
+        Raises:
+            AssertionError: The job did not finish within the polling window.
+        """
         for _ in range(250):
             job = self.client.get(f"/api/jobs/{job_id}").json()
             if job["status"] != "running":
@@ -60,16 +77,19 @@ class StubAppTests(unittest.TestCase):
         self.fail("job did not finish")
 
     def test_seeded_history(self):
+        """Expose the two seed transcripts in History."""
         titles = [t["title"] for t in self.client.get("/api/transcripts").json()]
         self.assertEqual(sorted(titles), ["Seeded lecture", "Seeded team call"])
 
     def test_app_list_offers_one_that_is_gone(self):
+        """Advertise the fixture app that vanishes before capture begins."""
         apps = {a["id"] for a in self.client.get("/api/apps").json()["apps"]}
         self.assertIn("com.example.gone", apps)
         r = self.client.post("/api/session/record", json={"name": "x", "app": "com.example.gone"})
         self.assertEqual(r.status_code, 400)
 
     def test_call_with_pause_and_two_speakers(self):
+        """Return two remote speakers and a recorded pause marker for the fixture call."""
         self.client.post("/api/session/record", json={"name": "call", "app": "us.zoom.xos"})
         self.client.post("/api/session/pause")
         self.client.post("/api/session/resume")
@@ -82,6 +102,7 @@ class StubAppTests(unittest.TestCase):
         self.assertTrue(any(s.get("marker", "").startswith("recording paused") for s in t["segments"]))
 
     def test_bad_file_fails_like_unreadable_audio(self):
+        """Expose the same user-facing failure as unreadable production audio."""
         r = self.client.post("/api/files/transcribe",
                              files={"file": ("bad.m4a", b"x", "audio/mp4")},
                              data={"identify_speakers": "false"})
@@ -90,10 +111,12 @@ class StubAppTests(unittest.TestCase):
         self.assertIn("Couldn't read bad.m4a as audio", job["error"])
 
     def test_cloud_engines_are_offered(self):
+        """Offer all three engines using the fake gateway."""
         self.assertEqual(self.client.get("/api/config").json()["engines"],
                          ["local", "groq", "elevenlabs"])
 
     def test_cloud_file_records_the_engine_and_model(self):
+        """Persist the cloud engine and fixture model for a file job."""
         for engine, name, model in (("groq", "Groq", "groq/whisper-large-v3-turbo"),
                                     ("elevenlabs", "ElevenLabs", "elevenlabs/scribe_v3")):
             r = self.client.post("/api/files/transcribe",
@@ -105,6 +128,7 @@ class StubAppTests(unittest.TestCase):
             self.assertEqual(transcript["segments"][0]["text"], f"Welcome to ep.mp3, via {name}.")
 
     def test_out_of_credits_offers_local(self):
+        """Offer Local when a fixture upload runs out of credits."""
         r = self.client.post("/api/files/transcribe",
                              files={"file": ("nocredits.mp3", b"x", "audio/mpeg")},
                              data={"engine": "elevenlabs"})
@@ -114,6 +138,7 @@ class StubAppTests(unittest.TestCase):
         self.assertTrue(job["offer_local"])
 
     def test_hailiq_down_on_a_call_offers_local(self):
+        """Offer Local when a simulated cloud outage affects call transcription."""
         self.client.post("/api/session/record", json={"name": "call", "app": "us.zoom.xos"})
         self.client.post("/api/session/stop")
         job = self.client.post("/api/session/finish",
@@ -124,6 +149,7 @@ class StubAppTests(unittest.TestCase):
         self.assertTrue(job["offer_local"])
 
     def test_local_failure_does_not_offer_local(self):
+        """Keep the Local fallback hidden for a failed Local job."""
         r = self.client.post("/api/files/transcribe",
                              files={"file": ("bad.m4a", b"x", "audio/mp4")},
                              data={"identify_speakers": "false"})
@@ -135,6 +161,7 @@ class FakeTokenTests(unittest.TestCase):
     (#6) or holds a real one."""
 
     def test_replaces_a_blank_or_real_token(self):
+        """Use the fake token regardless of the existing token value."""
         for value in ("", "hf_real_token"):
             with self.subTest(value=value), tempfile.TemporaryDirectory() as tmp, \
                     mock.patch.dict(os.environ, {"HF_TOKEN": value}), \
@@ -148,6 +175,7 @@ class FakeTokenTests(unittest.TestCase):
 
 
     def test_ignores_an_old_elevenlabs_key_in_env(self):
+        """Suppress the legacy credential notice in the test server."""
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {}), \
                 mock.patch("scribeiq.config.LEGACY_ELEVENLABS_KEY", True):
             client = TestClient(e2e_server.build_app(Path(tmp)), base_url="http://127.0.0.1")

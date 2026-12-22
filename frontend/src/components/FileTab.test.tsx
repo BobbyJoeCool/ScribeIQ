@@ -1,3 +1,9 @@
+/**
+ * Tests for source selection, file transcription feedback, and cloud engine settings on the
+ * File tab.
+ * @module
+ */
+
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Job } from "../api";
@@ -14,6 +20,12 @@ import {
 import { ENGINE_KEY } from "./EnginePicker";
 import FileTab from "./FileTab";
 
+/**
+ * Create a running file job fixture.
+ *
+ * @param extra - Job fields to override.
+ * @returns The simulated file job.
+ */
 const job = (extra: Partial<Job> = {}): Job => ({
   id: "f1",
   kind: "file",
@@ -33,6 +45,12 @@ const talk = {
   segments: [{ start: 0, end: 3, text: "From talk.m4a." }],
 };
 
+/**
+ * Install fixture responses for the file workflow.
+ *
+ * @param extra - Additional or replacement mock routes.
+ * @returns The installed fetch spy.
+ */
 function routes(extra: Record<string, unknown> = {}) {
   return mockFetch({
     "GET /api/session": snap("Idle"),
@@ -42,14 +60,38 @@ function routes(extra: Record<string, unknown> = {}) {
   });
 }
 
+/**
+ * Find the hidden file chooser used by the drop zone.
+ *
+ * @returns The rendered file input.
+ */
 const fileInput = () => document.querySelector('input[type="file"]') as HTMLInputElement;
+/**
+ * Simulate selecting a stub audio file in the browser.
+ *
+ * @param name - Filename to supply to the picker.
+ * @returns Whether the event completed without cancellation.
+ */
 const choose = (name: string) =>
   fireEvent.change(fileInput(), { target: { files: [new File(["audio"], name, { type: "audio/mp4" })] } });
+/**
+ * Read the first submitted transcription form.
+ *
+ * @param spy - Spy that recorded the file transcription request.
+ * @returns The request's multipart form.
+ */
 const sentForm = (spy: ReturnType<typeof mockFetch>) =>
   calls(spy, "POST", "/api/files/transcribe")[0][1]!.body as FormData;
+/**
+ * Deliver a recording or job snapshot inside React's test update boundary.
+ *
+ * @param s - Fixture snapshot to send.
+ * @returns The React act result for the update.
+ */
 const push = (s: ReturnType<typeof snap>) => act(() => FakeWebSocket.last.push(s));
 
 beforeEach(installFakeWebSocket);
+/** Unmount the form and restore the real browser globals and mocks. */
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
@@ -144,14 +186,32 @@ describe("FileTab", () => {
 });
 
 describe("FileTab with the cloud engines", () => {
+  /**
+   * Locate the mounted File tab's engine chooser.
+   *
+   * @returns The engine select element.
+   */
   const engine = () => screen.getByLabelText("Engine") as HTMLSelectElement;
+  /**
+   * Simulate changing the transcription engine.
+   *
+   * @param value - Engine ID to select.
+   * @returns Whether the change event completed without cancellation.
+   */
   const pick = (value: string) => fireEvent.change(engine(), { target: { value } });
+  /**
+   * Submit a fake audio file and wait for the request.
+   *
+   * @param spy - Fetch spy used to verify the submission.
+   * @returns A promise that resolves after a file transcription request.
+   */
   const start = async (spy: ReturnType<typeof mockFetch>) => {
     choose("talk.m4a");
     fireEvent.click(screen.getByRole("button", { name: "Transcribe" }));
     await waitFor(() => expect(calls(spy, "POST", "/api/files/transcribe")).toHaveLength(1));
   };
 
+  /** Clear the saved engine so each test can choose independently. */
   afterEach(() => localStorage.clear());
 
   it("hides the engine picker when HailIQ isn't set up", () => {

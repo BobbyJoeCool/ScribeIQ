@@ -1,3 +1,5 @@
+/* Audio meter layout, labels, and animated fill. */
+
 .meter {
   display: grid;
   grid-template-columns: 48px 1fr;

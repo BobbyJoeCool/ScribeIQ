@@ -47,12 +47,30 @@ class Result:
 
 
 def is_url(source: str) -> bool:
+    """Recognize HTTP and HTTPS audio sources.
+
+    Args:
+        source: Local path or remote source string.
+
+    Returns:
+        True for a source starting with http:// or https://.
+    """
     return str(source).startswith(("http://", "https://"))
 
 
 def source_name(url_or_path: str) -> str:
     """Default output name: the audio's filename without its extension.
-    ".../My%20Talk.mp3?x=1" -> "My Talk", "~/clip.m4a" -> "clip"."""
+    ".../My%20Talk.mp3?x=1" -> "My Talk", "~/clip.m4a" -> "clip".
+
+    Args:
+        url_or_path: Remote audio URL or local path.
+
+    Returns:
+        The decoded filename stem, or "transcript" when the source has no name.
+
+    Raises:
+        ValueError: The URL could not be parsed.
+    """
     if is_url(url_or_path):
         name = unquote(Path(urlparse(url_or_path).path).name)
     else:
@@ -61,12 +79,27 @@ def source_name(url_or_path: str) -> str:
 
 
 def cached_audio_path(url: str) -> Path:
+    """Choose the cache path for an audio download.
+
+    Args:
+        url: Remote audio URL, whose query is ignored when naming the file.
+
+    Returns:
+        Path to the completed download in the cache.
+    """
     return AUDIO_CACHE / (Path(url.split("?")[0]).name or "audio.mp3")
 
 
 def clear_cached_audio(url_or_path: str) -> None:
     """Delete a downloaded file once its transcript is written. Local files
-    the user passed in are never touched."""
+    the user passed in are never touched.
+
+    Args:
+        url_or_path: Source URL or local path.
+
+    Raises:
+        OSError: The downloaded file could not be removed.
+    """
     if is_url(url_or_path):
         cached_audio_path(url_or_path).unlink(missing_ok=True)
 
@@ -77,12 +110,25 @@ def fetch_url(url: str) -> Path:
     Large audio hosts can be slow or stall mid-file, so this treats
     STALL_TIMEOUT seconds of silence as a dropped connection and resumes with an
     HTTP Range request instead of hanging or starting over.
+
+    Args:
+        url: Audio URL to download.
+
+    Returns:
+        Path to the downloaded or previously cached file.
+
+    Raises:
+        PipelineError: The response is not audio or the retries are exhausted.
+        requests.HTTPError: The server returned an unsuccessful status.
+        OSError: The cache or partial file could not be accessed.
+        ValueError: The server returned an invalid content length.
     """
     AUDIO_CACHE.mkdir(parents=True, exist_ok=True)
     done = cached_audio_path(url)
     if done.exists():
         print(f"Using cached audio {done}")
         return done
+    # Stash incomplete bytes separately so later runs can resume without treating them as audio.
     part = done.with_name(done.name + ".part")
 
     print(f"Downloading audio from {url} ...", flush=True)
@@ -124,6 +170,7 @@ def fetch_url(url: str) -> Path:
         if attempt == MAX_ATTEMPTS:
             raise PipelineError(f"Download failed after {MAX_ATTEMPTS} attempts. Try again "
                                 f"to resume; the partial file is kept at {part}")
+        # Give a stalled host more time after each failed attempt, up to 30 seconds.
         time.sleep(min(2 ** attempt, 30))
 
     part.rename(done)
@@ -131,6 +178,17 @@ def fetch_url(url: str) -> Path:
 
 
 def download_progress(got, total, fetched, elapsed):
+    """Format a line for a download in progress.
+
+    Args:
+        got: Total bytes on disk, including any bytes saved before this attempt.
+        total: Expected total bytes, when known.
+        fetched: Bytes transferred during this attempt.
+        elapsed: Seconds spent receiving this attempt.
+
+    Returns:
+        Download size, speed, and an estimate of time left when available.
+    """
     speed = fetched / elapsed if elapsed else 0
     line = f"  {got / 1e6:.1f}"
     line += f" / {total / 1e6:.1f} MB ({100 * got / total:.0f}%)" if total else " MB"
@@ -148,6 +206,17 @@ def prepare_audio(url_or_path: str) -> Path:
     Transcoding matters beyond format: pyannote's own decoder honors an MP3's
     gapless-playback header and trims ~1105 samples that pyannote's chunk math
     doesn't expect, which makes it error out. A plain WAV sidesteps that.
+
+    Args:
+        url_or_path: Source URL or local file path.
+
+    Returns:
+        Path to the temporary mono WAV.
+
+    Raises:
+        PipelineError: The input is missing, ffmpeg is unavailable, or conversion failed.
+        requests.HTTPError: An audio download failed with an HTTP error.
+        OSError: The input or generated file could not be accessed.
     """
     raw = fetch_url(url_or_path) if is_url(url_or_path) else Path(url_or_path).expanduser()
     if not raw.exists():
@@ -171,7 +240,17 @@ def prepare_audio(url_or_path: str) -> Path:
 
 
 def audio_duration(path: Path) -> float:
-    """Length of an audio (or video) file in seconds, read with ffprobe."""
+    """Length of an audio (or video) file in seconds, read with ffprobe.
+
+    Args:
+        path: Path to the media to inspect.
+
+    Returns:
+        Duration in seconds.
+
+    Raises:
+        PipelineError: ffprobe is missing or could not determine the duration.
+    """
     path = Path(path)
     if not shutil.which("ffprobe"):
         raise PipelineError("ffprobe not found. Install it with: brew install ffmpeg")
@@ -193,7 +272,15 @@ def audio_duration(path: Path) -> float:
 def ffmpeg_reason(stderr: str | None, returncode: int) -> str:
     """The useful part of ffmpeg's last error line: "Error opening input files:
     Invalid data found when processing input" -> "Invalid data found when
-    processing input"."""
+    processing input".
+
+    Args:
+        stderr: Stderr from ffmpeg or ffprobe.
+        returncode: Process exit code for errors with no stderr.
+
+    Returns:
+        A short reason suitable for a user-facing error.
+    """
     lines = [line.strip() for line in (stderr or "").splitlines() if line.strip()]
     if not lines:
         return f"ffmpeg exited with code {returncode}"
@@ -210,6 +297,19 @@ def transcribe(audio_path: Path, model: str = "large-v3", call_track: bool = Fal
     and stops each segment from being primed by the previous one.
 
     language defaults to config.LANGUAGE; "auto" (or empty) lets Whisper guess.
+
+    Args:
+        audio_path: Prepared audio path.
+        model: Name of the configured MLX Whisper model.
+        call_track: Whether to use silence handling for one side of a call.
+        language: Optional language code, or "auto" to let Whisper guess.
+
+    Returns:
+        Nonempty segments with start and end times in seconds and cleaned text.
+
+    Raises:
+        ImportError: MLX Whisper is unavailable.
+        KeyError: The model name is unknown.
     """
     import mlx_whisper
 
@@ -234,6 +334,16 @@ def load_waveform(wav_path: Path) -> dict:
 
     Passing pyannote a path makes it decode with torchcodec, whose macOS wheels
     often can't find Homebrew's FFmpeg libraries. A preloaded waveform skips it.
+
+    Args:
+        wav_path: WAV file containing 16-bit PCM samples.
+
+    Returns:
+        A tensor in channel-by-frame order and its sample rate.
+
+    Raises:
+        OSError: The input WAV could not be opened or read.
+        wave.Error: The file is not a readable PCM WAV.
     """
     import wave
 
@@ -244,11 +354,20 @@ def load_waveform(wav_path: Path) -> dict:
         channels = w.getnchannels()
         sample_rate = w.getframerate()
         pcm = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
+    # Separate interleaved channels and scale signed 16-bit samples for pyannote.
     samples = pcm.reshape(-1, channels).T.astype(np.float32) / 32768.0
     return {"waveform": torch.from_numpy(samples), "sample_rate": sample_rate}
 
 
 def require_hf_token() -> str:
+    """Read the Hugging Face token before running local speaker identification.
+
+    Returns:
+        The configured token.
+
+    Raises:
+        PipelineError: No token is set.
+    """
     token = os.environ.get("HF_TOKEN")
     if not token:
         raise PipelineError("Identifying speakers needs HF_TOKEN set in .env or your "
@@ -257,7 +376,21 @@ def require_hf_token() -> str:
 
 
 def diarize(audio_path: Path, num_speakers=None) -> list:
-    """Speaker turns from pyannote: [{"start", "end", "speaker"}, ...]."""
+    """Load pyannote and run local speaker identification on the prepared WAV. The
+    pretrained model may be downloaded on first use.
+
+    Args:
+        audio_path: Prepared WAV to analyze.
+        num_speakers: Optional expected number of speakers.
+
+    Returns:
+        Timestamped turns with raw speaker IDs.
+
+    Raises:
+        PipelineError: No Hugging Face token is set.
+        ImportError: The model runtime is unavailable.
+        OSError: The model or input audio could not be loaded.
+    """
     import torch
     from pyannote.audio import Pipeline
 
@@ -277,11 +410,21 @@ def diarize(audio_path: Path, num_speakers=None) -> list:
 
 
 def assign_speakers(segments: list, turns: list) -> list:
-    """Give each segment the speaker whose turn overlaps it most."""
+    """Give each segment the speaker whose turn overlaps it most.
+
+    Args:
+        segments: Timestamped transcript segments.
+        turns: Timestamped speaker turns from diarization.
+
+    Returns:
+        Copies of the segments labeled by their best overlap, or UNKNOWN where no turn
+            overlaps.
+    """
     merged = []
     for seg in segments:
         best_speaker, best_overlap = "UNKNOWN", 0.0
         for turn in turns:
+            # A negative overlap means the turn and segment are separated in time.
             overlap = min(seg["end"], turn["end"]) - max(seg["start"], turn["start"])
             if overlap > best_overlap:
                 best_overlap, best_speaker = overlap, turn["speaker"]
@@ -291,7 +434,15 @@ def assign_speakers(segments: list, turns: list) -> list:
 
 def friendly_speaker_names(merged: list, prefix: str = "Speaker") -> list:
     """Replace pyannote's SPEAKER_00 labels with Speaker 1, Speaker 2, ... in
-    order of who talks first."""
+    order of who talks first.
+
+    Args:
+        merged: Segments with raw speaker IDs.
+        prefix: Display prefix for numbered speakers.
+
+    Returns:
+        Copies with friendly names for diarized speakers and other labels preserved.
+    """
     names = {}
     for seg in merged:
         label = seg["speaker"]
@@ -301,6 +452,14 @@ def friendly_speaker_names(merged: list, prefix: str = "Speaker") -> list:
 
 
 def format_timestamp(seconds: float) -> str:
+    """Drop fractional seconds from a timestamp for display.
+
+    Args:
+        seconds: Elapsed seconds on the audio timeline.
+
+    Returns:
+        An HH:MM:SS timestamp.
+    """
     m, s = divmod(int(seconds), 60)
     h, m = divmod(m, 60)
     return f"{h:02d}:{m:02d}:{s:02d}"
@@ -309,7 +468,14 @@ def format_timestamp(seconds: float) -> str:
 def format_transcript(merged: list) -> str:
     """One timestamped header per speaker turn, with that speaker's
     consecutive segments flowing together underneath it. Segments marked
-    {"marker": text} render as a standalone note (e.g. a pause)."""
+    {"marker": text} render as a standalone note (e.g. a pause).
+
+    Args:
+        merged: Chronological segments with speaker labels and optional pause markers.
+
+    Returns:
+        Plain-text transcript with timestamped speaker turns.
+    """
     out, current = [], None
     for seg in merged:
         if seg.get("marker"):
@@ -326,7 +492,15 @@ def format_transcript(merged: list) -> str:
 
 def format_markdown(merged: list, title: str) -> str:
     """Same layout as format_transcript, as Markdown. Every heading, turn and
-    marker is its own paragraph, so each speaker renders separately."""
+    marker is its own paragraph, so each speaker renders separately.
+
+    Args:
+        merged: Chronological segments with speaker labels and optional pause markers.
+        title: Display title for the heading.
+
+    Returns:
+        Markdown transcript.
+    """
     blocks, current = [f"# {title}"], None
     for seg in merged:
         if seg.get("marker"):
@@ -338,17 +512,37 @@ def format_markdown(merged: list, title: str) -> str:
             blocks.append(seg["text"])
             current = seg["speaker"]
         else:
+            # The last block holds the current speaker's dialogue paragraph.
             blocks[-1] += f" {seg['text']}"
     return "\n\n".join(block.strip() for block in blocks) + "\n"
 
 
 def format_plain_transcript(segments: list) -> str:
-    """No speaker labels: one timestamped line per segment."""
+    """No speaker labels: one timestamped line per segment.
+
+    Args:
+        segments: Chronological segments with text and timestamps.
+
+    Returns:
+        A line of timestamped text per segment.
+    """
     return "".join(f"[{format_timestamp(seg['start'])}] {seg['text']}\n" for seg in segments)
 
 
 def unique_path(folder: Path, name: str, suffix: str) -> Path:
-    """folder/<name><suffix>, adding " (2)", " (3)", ... instead of overwriting."""
+    """Choose an unused output path, creating the destination directory if necessary.
+
+    Args:
+        folder: Directory to hold the output.
+        name: Proposed filename stem.
+        suffix: Extension or other suffix to append.
+
+    Returns:
+        A free path, with a numbered suffix if needed.
+
+    Raises:
+        OSError: The output directory could not be created or checked.
+    """
     name = name.strip().replace("/", "-").replace("\\", "-") or "transcript"
     folder.mkdir(parents=True, exist_ok=True)
     path, n = folder / f"{name}{suffix}", 2
@@ -362,14 +556,29 @@ CLOUD_ENGINES = ("groq", "elevenlabs")
 
 
 def unpack(result, model: str) -> tuple[list, str | None]:
-    """A runner's answer -> (segments, model). Local runs return the segments (the model is
-    the Whisper one asked for); cloud runs return a Result naming HailIQ's model."""
+    """Normalize the local and cloud runner results.
+
+    Args:
+        result: Segment list from a local runner, or a Result from a cloud runner.
+        model: Requested Whisper model to use for a local result.
+
+    Returns:
+        Transcript segments and the answering model, if known.
+    """
     if isinstance(result, Result):
         return result.segments, result.model
     return result, model
 
 
 def check_engine(engine: str) -> None:
+    """Validate a transcription engine ID.
+
+    Args:
+        engine: Requested engine ID.
+
+    Raises:
+        PipelineError: The engine ID is unsupported.
+    """
     if engine not in ENGINES:
         raise PipelineError(f"Unknown engine '{engine}'. Choose one of: {', '.join(ENGINES)}.")
 
@@ -377,13 +586,26 @@ def check_engine(engine: str) -> None:
 def transcribe_source(source: str, *, model: str = "large-v3", identify_speakers: bool = True,
                       num_speakers: int | None = None, progress=None,
                       engine: str = "local", client=None) -> "list | Result":
-    """Transcribe one audio file or URL. With identify_speakers, segments carry
-    Speaker 1, Speaker 2, ... labels; otherwise they have no "speaker" key.
-    The downloaded copy of a URL is deleted afterwards.
+    """Transcribe a file or download and transcribe a URL. Local runs models on this Mac
+    using a temporary WAV. Cloud engines upload through HailIQ. A successful job
+    removes any cached download.
 
-    engine "local" runs Whisper (and pyannote) on this Mac and returns the segments.
-    "groq" and "elevenlabs" go through HailIQ (client, or one from .env) and return a
-    Result with the model that answered; model is then ignored."""
+    Args:
+        source: Local path or remote audio URL.
+        model: Whisper model to use for Local.
+        identify_speakers: Whether to label speakers.
+        num_speakers: Optional expected number of speakers.
+        progress: Optional callback receiving completion fraction and status text.
+        engine: Transcription engine ID.
+        client: Optional HailIQ client override.
+
+    Returns:
+        Segments for Local, or a Result with the provider model for cloud transcription.
+
+    Raises:
+        PipelineError: Input, setup, conversion, or cloud transcription failed.
+        OSError: An audio or temporary file could not be accessed.
+    """
     import gc
 
     progress = progress or (lambda fraction, desc: None)
@@ -411,8 +633,25 @@ def transcribe_source(source: str, *, model: str = "large-v3", identify_speakers
 
 def transcribe_in_cloud(source: str, engine: str, *, identify_speakers: bool = True,
                         num_speakers: int | None = None, progress=None, client=None) -> Result:
-    """The HailIQ path of transcribe_source. Groq: speakers from pyannote on this Mac, on the
-    whole file. ElevenLabs: its own speaker labels."""
+    """Upload an audio source through HailIQ. Groq applies optional pyannote labels on
+    this Mac, and ElevenLabs can label speakers itself. A successful job removes any
+    cached download.
+
+    Args:
+        source: Local path or remote audio URL.
+        engine: Cloud engine ID.
+        identify_speakers: Whether to label speakers.
+        num_speakers: Optional expected number of speakers.
+        progress: Optional callback receiving completion fraction and status text.
+        client: Optional HailIQ client override.
+
+    Returns:
+        The transcript segments and provider model.
+
+    Raises:
+        PipelineError: Input, setup, conversion, or cloud transcription failed.
+        OSError: An audio or temporary file could not be accessed.
+    """
     from . import hailiq
 
     progress = progress or (lambda fraction, desc: None)

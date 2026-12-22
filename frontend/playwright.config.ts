@@ -1,3 +1,8 @@
+/**
+ * Playwright settings for running Chromium against the built frontend and stubbed local API.
+ * @module
+ */
+
 import { defineConfig, devices } from "@playwright/test";
 
 // E2E runs the real app against fakes: tests/e2e_server.py swaps in the fake

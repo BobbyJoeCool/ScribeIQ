@@ -1,3 +1,8 @@
+/**
+ * Application shell, navigation, live connection status, and app-wide notices.
+ * @module
+ */
+
 import { useEffect, useRef, useState } from "react";
 import styles from "./App.module.css";
 import { api, type Settings } from "./api";
@@ -13,7 +18,11 @@ const LEGACY_KEY = "scribeiq.legacyElevenLabsKeyNotice";
 export const LEGACY_KEY_NOTICE =
   "ELEVENLABS_API_KEY in .env is no longer used: ElevenLabs now goes through HailIQ, which holds the key. You can delete it from .env.";
 
-/** True when the old-key notice was already shown in this browser; marks it shown. */
+/**
+ * Check the legacy credential notice flag and try to mark it as shown in browser storage.
+ *
+ * @returns True if this browser already recorded the notice.
+ */
 function legacyNoticeShown(): boolean {
   try {
     if (localStorage.getItem(LEGACY_KEY)) return true;
@@ -30,12 +39,18 @@ const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: "history", label: "History", icon: "☰" },
 ];
 
+/**
+ * Render navigation and application tabs, load server settings, and surface recorder notices.
+ *
+ * @returns The ScribeIQ application shell.
+ */
 export default function App() {
   const [tab, setTab] = useState<Tab>("record");
   const [settings, setSettings] = useState<Settings | null>(null);
   const { snapshot, connected } = useLive();
   const toast = useToast();
 
+  /** Load form settings and show the legacy credential notice once per browser. */
   useEffect(() => {
     api
       .settings()
@@ -48,8 +63,14 @@ export default function App() {
 
   // Warn before closing the page while recording or transcribing.
   const busy = isBusy(snapshot);
+  /** Register a browser close warning only while a job or recording is active. */
   useEffect(() => {
     if (!busy) return;
+    /**
+     * Ask the browser to warn about leaving with a recording or job in progress.
+     *
+     * @param e - The page unload event.
+     */
     const warn = (e: BeforeUnloadEvent) => {
       e.preventDefault();
       e.returnValue = "";
@@ -61,6 +82,7 @@ export default function App() {
   // Errors the server noticed on its own (e.g. the recorder stopped).
   // The first snapshot's notice predates this page, so it is only remembered.
   const lastNotice = useRef<number | null | undefined>(undefined);
+  /** Remember the first notice ID and show a toast for later recorder errors. */
   useEffect(() => {
     if (!snapshot) return;
     const n = snapshot.notice;
@@ -103,7 +125,7 @@ export default function App() {
         </div>
       </nav>
       <main className={styles.main}>
-        {/* Record stays mounted so its form survives switching tabs. */}
+        {/* Keep both forms mounted so input and job state survive tab switches. */}
         <div hidden={tab !== "record"}>
           <RecordTab settings={settings} />
         </div>

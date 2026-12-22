@@ -1,3 +1,9 @@
+/**
+ * Tests for transcript summaries, engine labels, empty state, and opening a transcript in
+ * History.
+ * @module
+ */
+
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TranscriptSummary } from "../api";
@@ -12,6 +18,11 @@ const items: TranscriptSummary[] = [
   { id: "old", title: "old notes", created: "2026-01-01T08:00:00", kind: null, duration: null, speakers: [], legacy: true },
 ];
 
+/**
+ * Mount History with its notification provider.
+ *
+ * @returns The Testing Library render result.
+ */
 const renderHistory = () =>
   render(
     <ToastProvider>
@@ -19,6 +30,7 @@ const renderHistory = () =>
     </ToastProvider>,
   );
 
+/** Unmount History and restore the fetch mock. */
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
@@ -65,8 +77,10 @@ describe("HistoryTab", () => {
   it("refreshes, and reloads the list after a delete", async () => {
     let listed = items;
     const spy = mockFetch({
+      /** Return the list as it stands after any simulated delete. */
       "GET /api/transcripts": () => listed,
       "GET /api/transcripts/call": transcript,
+      /** Remove the first fixture from the list returned by the mock server. */
       "DELETE /api/transcripts/call": () => {
         listed = items.slice(1);
         return { deleted: "call" };

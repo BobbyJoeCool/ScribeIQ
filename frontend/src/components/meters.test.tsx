@@ -1,3 +1,8 @@
+/**
+ * Tests for audio level and job progress bar values and visual widths.
+ * @module
+ */
+
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Job } from "../api";
@@ -6,6 +11,12 @@ import Progress from "./Progress";
 
 afterEach(cleanup);
 
+/**
+ * Read the bar width assigned by the component.
+ *
+ * @param el - Meter or progress element containing its fill.
+ * @returns The fill's inline width.
+ */
 const fillWidth = (el: HTMLElement) => (el.firstElementChild as HTMLElement).style.width;
 
 describe("LevelMeter", () => {
@@ -25,6 +36,12 @@ describe("LevelMeter", () => {
 });
 
 describe("Progress", () => {
+  /**
+   * Build a running job at a specific level of completion.
+   *
+   * @param progress - Fraction completed.
+   * @returns The fixture job.
+   */
   const job = (progress: number): Job => ({
     id: "j",
     kind: "file",

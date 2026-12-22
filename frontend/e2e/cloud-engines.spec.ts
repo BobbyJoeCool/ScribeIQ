@@ -1,3 +1,9 @@
+/**
+ * Browser coverage for cloud engine selection, History labels, saved preferences, and Local
+ * fallback using stubbed HailIQ.
+ * @module
+ */
+
 import { expect, type Page, test } from "@playwright/test";
 import { openApp, openTab, pickFile, transcriptView } from "./helpers";
 
@@ -7,12 +13,38 @@ import { openApp, openTab, pickFile, transcriptView } from "./helpers";
 // being unreachable.
 
 // Both tabs stay mounted; the role query sees only the one on screen.
+/**
+ * Find the Engine select on the visible tab.
+ *
+ * @param page - Playwright page showing ScribeIQ.
+ * @returns Locator for the visible engine picker.
+ */
 const engine = (page: Page) => page.getByRole("combobox", { name: "Engine" });
-/** Text on the tab that's on screen (the hidden tab may show the same hint). */
+/**
+ * Find helper text only on the active tab because both forms stay mounted.
+ *
+ * @param page - Playwright page showing ScribeIQ.
+ * @param text - Text to locate.
+ * @returns Locator restricted to visible matches.
+ */
 const shown = (page: Page, text: string) => page.getByText(text).filter({ visible: true });
+/**
+ * Find the Local Whisper model picker.
+ *
+ * @param page - Playwright page showing ScribeIQ.
+ * @returns Locator for the visible model picker.
+ */
 const whisperModel = (page: Page) => page.getByRole("combobox", { name: "Whisper model" });
 
-/** Record a short call on the Record tab and stop it, ready for Finish. */
+/**
+ * Capture a short fake call and stop it so the test can choose Finish settings.
+ *
+ * @param page - Playwright page showing the Record tab.
+ * @param session - Recording name to enter.
+ * @param myName - Microphone speaker label.
+ * @returns A promise that resolves when the session reaches Stopped.
+ * @throws Error if the expected recording or stopped state fails to appear.
+ */
 async function recordAndStop(page: Page, session: string, myName: string) {
   await page.getByLabel("Session name").fill(session);
   await page.getByLabel("Your name in the transcript").fill(myName);
@@ -22,6 +54,7 @@ async function recordAndStop(page: Page, session: string, myName: string) {
   await expect(page.getByText("Stopped", { exact: true })).toBeVisible();
 }
 
+/** Open the app and wait for the simulated live feed before each cloud-engine scenario. */
 test.beforeEach(async ({ page }) => {
   await openApp(page);
 });

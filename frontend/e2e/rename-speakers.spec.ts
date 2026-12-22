@@ -1,3 +1,8 @@
+/**
+ * Browser coverage for saved speaker names, reload persistence, and canceled edits.
+ * @module
+ */
+
 import { expect, test } from "@playwright/test";
 import { createTranscript, openApp, openTab, transcriptView } from "./helpers";
 

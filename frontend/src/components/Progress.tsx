@@ -1,7 +1,18 @@
+/**
+ * Transcription progress indicator shared by the Record and File tabs.
+ * @module
+ */
+
 import type { Job } from "../api";
 import styles from "./Progress.module.css";
 
-/** Progress bar with the current step label, for a running transcription job. */
+/**
+ * Display a running job's step label and whole-number percentage.
+ *
+ * @param props - Progress props.
+ * @param props.job - Transcription job to display.
+ * @returns The labeled progress bar.
+ */
 export default function Progress({ job }: { job: Job }) {
   const pct = Math.round(job.progress * 100);
   return (

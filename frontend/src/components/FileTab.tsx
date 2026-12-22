@@ -1,3 +1,8 @@
+/**
+ * File and URL transcription form, background job monitoring, and result display.
+ * @module
+ */
+
 import { useEffect, useRef, useState, type DragEvent } from "react";
 import { api, type Settings } from "../api";
 import { useLive } from "../live";
@@ -8,7 +13,12 @@ import layout from "./layout.module.css";
 import Progress from "./Progress";
 import TranscriptView from "./TranscriptView";
 
-/** "My%20Talk.mp3?x=1" -> "My Talk", like pipeline.source_name on the server. */
+/**
+ * Suggest a title from a filename or a URL basename, matching the API's usual naming.
+ *
+ * @param fileOrUrl - Filename or direct audio link.
+ * @returns A title without its final extension.
+ */
 function suggestedName(fileOrUrl: string): string {
   let name = fileOrUrl;
   try {
@@ -16,9 +26,17 @@ function suggestedName(fileOrUrl: string): string {
   } catch {
     // not a URL: a plain filename
   }
+  // Only the last dot starts the extension, so earlier dots stay in the title.
   return name.replace(/\.[^.]+$/, "");
 }
 
+/**
+ * Render the file transcription form and follow its job until a transcript or error arrives.
+ *
+ * @param props - File tab props.
+ * @param props.settings - Server defaults and available engines, if loaded.
+ * @returns The file form and any completed transcript.
+ */
 export default function FileTab({ settings }: { settings: Settings | null }) {
   const { snapshot } = useLive();
   const toast = useToast();
@@ -38,6 +56,7 @@ export default function FileTab({ settings }: { settings: Settings | null }) {
   const [transcriptId, setTranscriptId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  /** Load the API default after settings arrive. */
   useEffect(() => {
     if (settings) setModel(settings.default_model);
   }, [settings]);
@@ -45,15 +64,16 @@ export default function FileTab({ settings }: { settings: Settings | null }) {
   const local = engine === "local";
   const needsToken = engine !== "elevenlabs"; // pyannote on this Mac: Local and Groq
 
-  // Suggest an output name from the audio unless the user typed one.
+  /** Suggest a title from the current audio source until the user supplies one. */
   useEffect(() => {
     if (nameTouched) return;
     const source = url.trim() || file?.name || "";
     setName(source ? suggestedName(source) : "");
   }, [file, url, nameTouched]);
 
-  // Follow our job through the live feed.
+  // The live feed carries the latest job from either tab. Match its ID to this submission.
   const job = snapshot?.job && snapshot.job.id === jobId ? snapshot.job : null;
+  /** Open the completed transcript or report a failed job via an alert or toast. */
   useEffect(() => {
     if (!job) return;
     if (job.status === "done" && job.transcript_id) {
@@ -67,12 +87,22 @@ export default function FileTab({ settings }: { settings: Settings | null }) {
     }
   }, [job, toast]);
 
+  /**
+   * Use the selected file as the source and clear any previous URL.
+   *
+   * @param f - Browser file from the chooser or drop, if available.
+   */
   const pick = (f: File | null | undefined) => {
     if (!f) return;
     setFile(f);
     setUrl("");
   };
 
+  /**
+   * Cancel the browser's default file drop and use the first file as input.
+   *
+   * @param e - Drag-and-drop event from the drop zone.
+   */
   const onDrop = (e: DragEvent) => {
     e.preventDefault();
     setDragging(false);
@@ -82,6 +112,11 @@ export default function FileTab({ settings }: { settings: Settings | null }) {
   const busy = submitting || jobId !== null;
   const otherJobRunning = snapshot?.job?.status === "running" && snapshot.job.id !== jobId;
 
+  /**
+   * Validate the selected source, send the multipart form, and remember the accepted job ID.
+   *
+   * @returns A promise that settles after submission and any error notification.
+   */
   const submit = async () => {
     if (!file && !url.trim()) {
       toast("error", "Choose an audio file or paste an audio URL first.");
@@ -109,6 +144,7 @@ export default function FileTab({ settings }: { settings: Settings | null }) {
     }
   };
 
+  /** Clear the cloud failure and select Local for the next submission. */
   const switchToLocal = () => {
     setEngine("local");
     setCloudFailure(null);

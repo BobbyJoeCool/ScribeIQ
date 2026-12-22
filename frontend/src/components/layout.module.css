@@ -23,6 +23,7 @@
 
 .fields {
   display: grid;
+  /* Fit as many fields as the available width allows, then wrap the rest. */
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 16px;
 }

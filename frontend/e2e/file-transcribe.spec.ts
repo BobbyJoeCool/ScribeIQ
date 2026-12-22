@@ -1,3 +1,9 @@
+/**
+ * Browser coverage for transcribing files and links, reading exports, and displaying input
+ * errors.
+ * @module
+ */
+
 import { expect, test } from "@playwright/test";
 import { openApp, openTab, pickFile, transcriptView } from "./helpers";
 

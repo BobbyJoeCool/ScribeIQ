@@ -1,3 +1,5 @@
+/* Application shell, sidebar navigation, and connection indicator. */
+
 .shell {
   display: grid;
   grid-template-columns: 220px 1fr;

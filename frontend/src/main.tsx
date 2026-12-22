@@ -1,3 +1,8 @@
+/**
+ * Browser entry point. Mounts the application with the live session and toast providers.
+ * @module
+ */
+
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
