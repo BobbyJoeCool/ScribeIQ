@@ -21,12 +21,28 @@ HAVE_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
 
 
 class FakeResponse:
+    """Mimic the HTTP status and JSON fields that HailIQ handling reads."""
     def __init__(self, status=200, body=None, text=None):
+        """Supply fixture response data.
+
+        Args:
+            status: HTTP status code.
+            body: Decoded JSON body, or None for a non-JSON response.
+            text: Optional raw response text.
+        """
         self.status_code = status
         self.body = body
         self.text = text
 
     def json(self):
+        """Simulate decoding a response body.
+
+        Returns:
+            The configured JSON body.
+
+        Raises:
+            ValueError: The response was configured without JSON.
+        """
         if self.body is None:
             raise ValueError("not JSON")
         return self.body
@@ -36,11 +52,32 @@ class FakeHttp:
     """Stands in for the requests module: records each post, answers with `response`."""
 
     def __init__(self, response=None, error=None):
+        """Configure the fake response and start a clean request log.
+
+        Args:
+            response: Optional response to return.
+            error: Optional exception to simulate after recording the request.
+        """
         self.response = response or FakeResponse(200, {"segments": [], "model": "m"})
         self.error = error
         self.posts = []
 
     def post(self, url, *, data, files, headers, timeout):
+        """Record a multipart request without contacting a gateway.
+
+        Args:
+            url: Target endpoint URL.
+            data: Multipart form fields.
+            files: Uploaded file and part metadata.
+            headers: Request headers.
+            timeout: Connect and read timeout values.
+
+        Returns:
+            The configured fake response.
+
+        Raises:
+            Exception: The configured failure, when supplied.
+        """
         name, f, mime = files["file"]
         self.posts.append({"url": url, "data": data, "name": name, "bytes": f.read(),
                            "mime": mime, "headers": headers, "timeout": timeout})
@@ -50,17 +87,29 @@ class FakeHttp:
 
 
 class ClientTests(unittest.TestCase):
+    """Check HailIQ requests and response validation with a fake HTTP client."""
     def setUp(self):
+        """Write a small stand-in for a compressed upload."""
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.audio = Path(self.tmp.name) / "audio.ogg"
         self.audio.write_bytes(b"opus")
 
     def client(self, http, language="en"):
+        """Create the gateway client with fixture credentials and a fake transport.
+
+        Args:
+            http: HTTP fake to receive the request.
+            language: Requested language code.
+
+        Returns:
+            The configured client under test.
+        """
         return hailiq.Client("http://hailiq.test/v1/", "sk-scribeiq", language=language,
                              http=http)
 
     def test_groq_upload(self):
+        """Send the Groq alias and compressed audio without diarization fields."""
         http = FakeHttp()
         self.client(http).transcribe(self.audio, "groq", diarize=True, num_speakers=3)
         post = http.posts[0]
@@ -74,6 +123,7 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(post["timeout"], hailiq.UPLOAD_TIMEOUT)
 
     def test_elevenlabs_upload_asks_for_speakers(self):
+        """Request speaker labels and a known speaker count for ElevenLabs."""
         http = FakeHttp()
         self.client(http).transcribe(self.audio, "elevenlabs", diarize=True, num_speakers=3)
         data = http.posts[0]["data"]
@@ -81,11 +131,13 @@ class ClientTests(unittest.TestCase):
                          ("scribe", "true", "3"))
 
     def test_elevenlabs_speaker_count_is_kept_in_range(self):
+        """Bound the ElevenLabs speaker count before sending the request."""
         http = FakeHttp()
         self.client(http).transcribe(self.audio, "elevenlabs", diarize=True, num_speakers=99)
         self.assertEqual(http.posts[0]["data"]["num_speakers"], "32")
 
     def test_elevenlabs_without_speakers_or_count(self):
+        """Omit diarization options when speaker identification is disabled."""
         http = FakeHttp()
         self.client(http).transcribe(self.audio, "elevenlabs", diarize=True)
         self.client(http).transcribe(self.audio, "elevenlabs")
@@ -93,11 +145,13 @@ class ClientTests(unittest.TestCase):
         self.assertNotIn("diarize", http.posts[1]["data"])
 
     def test_auto_language_is_left_to_the_model(self):
+        """Omit a language override when detection is automatic."""
         http = FakeHttp()
         self.client(http, language="auto").transcribe(self.audio, "groq")
         self.assertNotIn("language", http.posts[0]["data"])
 
     def test_hailiq_down_offers_local(self):
+        """Expose the Local fallback when the gateway connection fails."""
         for error in (requests.ConnectionError("refused"), requests.Timeout("slow")):
             with self.assertRaises(hailiq.HailIQError) as caught:
                 self.client(FakeHttp(error=error)).transcribe(self.audio, "groq")
@@ -106,43 +160,61 @@ class ClientTests(unittest.TestCase):
             self.assertIsNone(caught.exception.status)
 
     def test_unreadable_reply(self):
+        """Reject a response that lacks a valid segment list."""
         for response in (FakeResponse(200, None), FakeResponse(200, {"text": "hi"}),
                          FakeResponse(200, ["segments"])):
             with self.assertRaisesRegex(hailiq.HailIQError, "couldn't read"):
                 self.client(FakeHttp(response)).transcribe(self.audio, "groq")
 
     def test_reply_is_returned(self):
+        """Return a valid transcription response to the caller."""
         body = {"segments": [{"start": 0, "end": 1, "text": "Hi"}], "model": "groq/x"}
         self.assertEqual(self.client(FakeHttp(FakeResponse(200, body))).transcribe(
             self.audio, "groq"), body)
 
 
 class HttpErrorTests(unittest.TestCase):
+    """Check gateway error messages, status propagation, and Local fallback."""
     def error(self, status, message=None, name="ElevenLabs"):
+        """Run error translation on a fake gateway response.
+
+        Args:
+            status: HTTP status to simulate.
+            message: Optional gateway error message.
+            name: Display name of the engine.
+
+        Returns:
+            The translated HailIQ error.
+        """
         body = {"error": {"message": message}} if message else None
         return hailiq.http_error(FakeResponse(status, body), name)
 
     def test_bad_key(self):
+        """Translate a rejected API key into a setup message and Local fallback."""
         e = self.error(401, "Invalid key")
         self.assertIn("HAILIQ_KEY", str(e))
         self.assertEqual((e.status, e.offer_local), (401, True))
 
     def test_out_of_credits_uses_hailiq_message(self):
+        """Preserve the gateway's credit message in the job error."""
         e = self.error(402, "ElevenLabs has 120 credits left; this file needs 400.")
         self.assertEqual(str(e), "ElevenLabs has 120 credits left; this file needs 400.")
         self.assertTrue(e.offer_local)
         self.assertIn("no credits left", str(self.error(402)))
 
     def test_refused_by_policy(self):
+        """Explain a gateway policy refusal and offer Local."""
         e = self.error(403, "Key 'scribeiq' may not use paid models.")
         self.assertEqual(str(e), "HailIQ won't let ScribeIQ use ElevenLabs. HailIQ said: "
                                  "Key 'scribeiq' may not use paid models.")
         self.assertTrue(e.offer_local)
 
     def test_too_large(self):
+        """Report gateway upload size limits and offer Local."""
         self.assertIn("too large", str(self.error(413)))
 
     def test_provider_unavailable(self):
+        """Offer Local for provider timeouts, rate limits, and downtime."""
         for status in (429, 500, 502, 503, 504):
             e = self.error(status, name="Groq")
             self.assertIn(f"Groq isn't available through HailIQ right now (HTTP {status})",
@@ -150,20 +222,25 @@ class HttpErrorTests(unittest.TestCase):
             self.assertTrue(e.offer_local)
 
     def test_other_errors_do_not_offer_local(self):
+        """Keep the fallback hidden for an ordinary gateway request error."""
         e = self.error(400, "Unsupported audio")
         self.assertIn("(HTTP 400). HailIQ said: Unsupported audio", str(e))
         self.assertFalse(e.offer_local)
 
     def test_reply_without_json_body(self):
+        """Build a readable error when the response has no JSON body."""
         self.assertNotIn("HailIQ said", str(self.error(500)))
 
 
 class DefaultClientTests(unittest.TestCase):
+    """Check whether configuration enables the gateway client."""
     def test_needs_a_key(self):
+        """Disable the default gateway client when its key is absent."""
         with mock.patch.object(hailiq.config, "HAILIQ_KEY", ""):
             self.assertIsNone(hailiq.default_client())
 
     def test_from_config(self):
+        """Use configured gateway settings when creating the default client."""
         with mock.patch.object(hailiq.config, "HAILIQ_KEY", "sk-x"), \
                 mock.patch.object(hailiq.config, "HAILIQ_URL", "http://h/v1"):
             client = hailiq.default_client()
@@ -171,7 +248,9 @@ class DefaultClientTests(unittest.TestCase):
 
 
 class SilenceTests(unittest.TestCase):
+    """Cover parsing silence, preserving speech padding, and restoring timestamps."""
     def test_parse_silences(self):
+        """Read silence intervals and close an unfinished interval at track end."""
         log = ("[silencedetect @ 0x1] silence_start: 0\n"
                "[silencedetect @ 0x1] silence_end: 4.5 | silence_duration: 4.5\n"
                "[silencedetect @ 0x1] silence_start: -0.01\n"  # rounding below zero
@@ -181,23 +260,29 @@ class SilenceTests(unittest.TestCase):
                          [(0.0, 4.5), (0.0, 1.0), (30.25, 40.0)])
 
     def test_parse_nothing(self):
+        """Return an empty list when the detector logs no silence."""
         self.assertEqual(hailiq.parse_silences("", 10.0), [])
 
     def test_keep_regions_pads_each_cut(self):
+        """Preserve a short buffer around every cut next to speech."""
         self.assertEqual(hailiq.keep_regions(60.0, [(10.0, 20.0), (40.0, 45.0)], pad=0.5),
                          [(0.0, 10.5), (19.5, 40.5), (44.5, 60.0)])
 
     def test_silence_at_the_edges(self):
+        """Trim leading and trailing silence without padding the outside edges."""
         self.assertEqual(hailiq.keep_regions(30.0, [(0.0, 5.0), (25.0, 30.0)], pad=0.25),
                          [(4.75, 25.25)])
 
     def test_all_silence_keeps_nothing(self):
+        """Keep no regions when silence covers the whole track."""
         self.assertEqual(hailiq.keep_regions(30.0, [(0.0, 30.0)], pad=0.25), [])
 
     def test_short_silence_is_kept(self):
+        """Preserve a silence that would be too short to cut after padding."""
         self.assertEqual(hailiq.keep_regions(10.0, [(4.0, 4.4)], pad=0.25), [(0.0, 10.0)])
 
     def test_to_original(self):
+        """Translate positions in joined regions back to the original track."""
         regions = [(0.0, 10.0), (20.0, 30.0), (50.0, 60.0)]
         self.assertEqual(hailiq.to_original(5.0, regions), 5.0)
         self.assertEqual(hailiq.to_original(10.0, regions), 10.0)
@@ -208,13 +293,16 @@ class SilenceTests(unittest.TestCase):
 
 
 class ReplySegmentsTests(unittest.TestCase):
+    """Cover provider labels, offsets, and invalid segment handling."""
     def test_speaker_label(self):
+        """Convert provider speaker numbers to the internal label format."""
         self.assertEqual([hailiq.speaker_label(s) for s in
                           ("speaker_0", "speaker_12", "SPEAKER_03", None, "", "narrator")],
                          ["SPEAKER_00", "SPEAKER_12", "SPEAKER_03", "UNKNOWN", "UNKNOWN",
                           "UNKNOWN"])
 
     def test_offsets_speakers_and_junk(self):
+        """Offset segment times, add speaker labels, and skip unusable entries."""
         reply = {"segments": [
             {"start": 0, "end": 1.5, "text": " Hello. ", "speaker": "speaker_1"},
             {"start": 2, "end": 3, "text": "   "},  # empty: dropped
@@ -228,6 +316,7 @@ class ReplySegmentsTests(unittest.TestCase):
         self.assertNotIn("speaker", hailiq.reply_segments(reply)[0])
 
     def test_no_segments(self):
+        """Handle a response that contains no segment list."""
         self.assertEqual(hailiq.reply_segments({}), [])
         self.assertEqual(hailiq.reply_segments({"segments": None}), [])
 
@@ -236,11 +325,32 @@ class FakeClient:
     """Stands in for hailiq.Client: records uploads and answers from `replies`."""
 
     def __init__(self, replies=None, error=None):
+        """Configure canned replies or a failing upload and start an empty upload log.
+
+        Args:
+            replies: Optional sequence of gateway replies.
+            error: Optional exception raised after logging an upload.
+        """
         self.replies = list(replies or [])
         self.error = error
         self.uploads = []
 
     def transcribe(self, audio, engine, *, diarize=False, num_speakers=None):
+        """Record upload options and file size without making a network request.
+
+        Args:
+            audio: Path to the generated upload.
+            engine: Engine selected for this request.
+            diarize: Whether to ask for speaker labels.
+            num_speakers: Expected speaker count, if given.
+
+        Returns:
+            The next canned reply, or a default segment when the queue is empty.
+
+        Raises:
+            Exception: The configured failure, when supplied.
+            OSError: The upload fixture's size could not be read.
+        """
         self.uploads.append({"audio": Path(audio), "size": Path(audio).stat().st_size,
                              "engine": engine, "diarize": diarize,
                              "num_speakers": num_speakers})
@@ -252,13 +362,25 @@ class FakeClient:
 
 
 def make_audio(path: Path, pattern: list) -> Path:
-    """A WAV of tone and silence: pattern is [(seconds, loud)]."""
+    """Write a generated WAV using ffmpeg tones and silence.
+
+    Args:
+        path: Destination path.
+        pattern: Pairs of duration in seconds and a flag selecting tone or silence.
+
+    Returns:
+        Path to the generated fixture.
+
+    Raises:
+        subprocess.CalledProcessError: ffmpeg could not create the fixture.
+    """
     inputs, labels = [], []
     for i, (seconds, loud) in enumerate(pattern):
         source = (f"sine=frequency=440:duration={seconds}" if loud
                   else f"anullsrc=r=16000:cl=mono:d={seconds}")
         inputs += ["-f", "lavfi", "-i", source]
         labels.append(f"[{i}:a]")
+    # Join the generated tone and silence inputs into one mono fixture at a fixed sample rate.
     graph = (f"{''.join(labels)}concat=n={len(pattern)}:v=0:a=1,"
              "aformat=sample_rates=16000:channel_layouts=mono[out]")
     subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *inputs,
@@ -271,11 +393,13 @@ class TranscribeAudioTests(unittest.TestCase):
     """transcribe_audio with real ffmpeg on generated audio and a fake client."""
 
     def setUp(self):
+        """Create a temporary workspace and fake gateway for audio upload tests."""
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.dir = Path(self.tmp.name)
 
     def test_compresses_to_opus_and_returns_the_model(self):
+        """Send compressed Opus audio and report the answering model."""
         audio = make_audio(self.dir / "a.wav", [(3, True)])
         client = FakeClient([{"segments": [{"start": 0, "end": 2, "text": "Hi.",
                                             "speaker": "speaker_2"}],
@@ -297,6 +421,7 @@ class TranscribeAudioTests(unittest.TestCase):
         self.assertFalse(upload["audio"].exists())  # the work folder is cleaned up
 
     def test_groq_never_gets_speaker_labels(self):
+        """Keep Groq uploads and returned segments free of provider speaker labels."""
         audio = make_audio(self.dir / "a.wav", [(2, True)])
         client = FakeClient([{"segments": [{"start": 0, "end": 1, "text": "Hi.",
                                             "speaker": "speaker_0"}]}])
@@ -305,6 +430,7 @@ class TranscribeAudioTests(unittest.TestCase):
         self.assertIsNone(reply.model)
 
     def test_trimmed_silence_maps_back_to_the_original_time(self):
+        """Restore original timestamps after trimming silence from audio."""
         # 2 s tone, 10 s silence, 2 s tone: about 9.5 s is cut out of the middle.
         audio = make_audio(self.dir / "a.wav", [(2, True), (10, False), (2, True)])
         client = FakeClient([{"segments": [{"start": 0.5, "end": 1.0, "text": "First."},
@@ -319,12 +445,14 @@ class TranscribeAudioTests(unittest.TestCase):
         self.assertLess(trimmed, 5)
 
     def test_all_silent_track_sends_nothing(self):
+        """Skip the upload entirely when a track contains only silence."""
         audio = make_audio(self.dir / "a.wav", [(4, False)])
         client = FakeClient()
         reply = hailiq.transcribe_audio(client, audio, "groq", trim_silence=True)
         self.assertEqual((reply.segments, client.uploads), ([], []))
 
     def test_groq_splits_a_file_too_big_for_one_upload(self):
+        """Send multiple Groq requests when the source exceeds the part limit."""
         audio = make_audio(self.dir / "a.wav", [(12, True)])
         client = FakeClient()
         steps = []
@@ -340,6 +468,7 @@ class TranscribeAudioTests(unittest.TestCase):
         self.assertAlmostEqual(starts[-1], 0.5 + 12 * (count - 1) / count, delta=0.2)
 
     def test_an_oversized_part_is_cut_again(self):
+        """Split an encoded part again when average bitrate sizing is insufficient."""
         # 2 s of silence then 10 s of noise: the even split by the file's average leaves
         # the noisy second half over the limit, so it has to be cut again.
         audio = self.dir / "a.wav"
@@ -361,6 +490,7 @@ class TranscribeAudioTests(unittest.TestCase):
         self.assertEqual(offsets[0], 0.0)
 
     def test_elevenlabs_never_splits(self):
+        """Reject ElevenLabs uploads that exceed the single-file size limit."""
         audio = make_audio(self.dir / "a.wav", [(12, True)])
         client = FakeClient()
         with mock.patch.object(hailiq, "MAX_UPLOAD", 20_000), \
@@ -371,12 +501,14 @@ class TranscribeAudioTests(unittest.TestCase):
         self.assertEqual(client.uploads, [])
 
     def test_not_audio(self):
+        """Report an unreadable source as a pipeline error."""
         bad = self.dir / "a.wav"
         bad.write_text("not audio")
         with self.assertRaisesRegex(pipeline.PipelineError, "Couldn't read a.wav"):
             hailiq.transcribe_audio(FakeClient(), bad, "groq")
 
     def test_unknown_engine(self):
+        """Reject engines that have no HailIQ transcription alias."""
         with self.assertRaisesRegex(pipeline.PipelineError, "Unknown cloud engine"):
             hailiq.transcribe_audio(FakeClient(), self.dir / "a.wav", "local")
 
@@ -385,6 +517,7 @@ class CloudCallTests(unittest.TestCase):
     """calls.transcribe_call with a cloud engine: hailiq.transcribe_audio is stubbed."""
 
     def setUp(self):
+        """Prepare temporary track paths and install a stub that captures cloud options."""
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.dir = Path(self.tmp.name)
@@ -394,6 +527,21 @@ class CloudCallTests(unittest.TestCase):
 
         def fake(client, path, engine, *, trim_silence=False, diarize=False,
                  num_speakers=None, progress=None, step=None):
+            """Capture options and supply track-specific dialogue without uploading audio.
+
+            Args:
+                client: Gateway fixture accepted to match the production call.
+                path: Recording track path that selects the fixture.
+                engine: Cloud engine whose name goes into the fixture model.
+                trim_silence: Whether the job requested silence trimming.
+                diarize: Whether the job requested speaker labels.
+                num_speakers: Expected remote speaker count.
+                progress: Progress callback accepted to match the production call.
+                step: Progress range accepted to match the production call.
+
+            Returns:
+                Fixed segments and model metadata for the selected track.
+            """
             self.sent.append({"path": path, "engine": engine, "trim": trim_silence,
                               "diarize": diarize, "num_speakers": num_speakers})
             if path == self.me:
@@ -411,10 +559,23 @@ class CloudCallTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def call(self, engine, their_count=1):
+        """Run the call pipeline against the fake gateway and track paths.
+
+        Args:
+            engine: Cloud engine to exercise.
+            their_count: Expected number of voices on the remote track.
+
+        Returns:
+            The resulting cloud transcript.
+
+        Raises:
+            pipeline.PipelineError: Required setup is missing for the selected options.
+        """
         return calls.transcribe_call(self.me, self.them, my_name="Bob", their_count=their_count,
                                      model="large-v3", engine=engine, client=self.client)
 
     def test_one_to_one_on_groq_trims_both_tracks(self):
+        """Trim silence on both tracks of a Groq call."""
         with mock.patch.dict(os.environ, {"HF_TOKEN": ""}):
             result = self.call("groq")
         self.assertEqual([(s["path"], s["trim"], s["diarize"]) for s in self.sent],
@@ -424,6 +585,7 @@ class CloudCallTests(unittest.TestCase):
         self.assertEqual(result.model, "groq/model")
 
     def test_group_call_on_groq_runs_pyannote_on_the_other_side(self):
+        """Run local speaker identification only on the remote side of a Groq group call."""
         wav = self.dir / "them16k.wav"
         wav.write_bytes(b"wav")
         turns = [{"start": 1.5, "end": 3.5, "speaker": "SPEAKER_01"},
@@ -439,12 +601,14 @@ class CloudCallTests(unittest.TestCase):
                          ["Bob", "Speaker 1", "Speaker 2"])
 
     def test_group_call_on_groq_needs_the_hf_token_first(self):
+        """Check the token before submitting a Groq group call."""
         with mock.patch.dict(os.environ, {"HF_TOKEN": ""}), \
                 self.assertRaisesRegex(pipeline.PipelineError, "HF_TOKEN"):
             self.call("groq", their_count=3)
         self.assertEqual(self.sent, [])
 
     def test_group_call_on_elevenlabs_uses_its_speakers(self):
+        """Use ElevenLabs speaker labels for the other side of a group call."""
         with mock.patch.dict(os.environ, {"HF_TOKEN": ""}), \
                 mock.patch.object(pipeline, "diarize") as diarize:
             result = self.call("elevenlabs", their_count=2)
@@ -456,11 +620,13 @@ class CloudCallTests(unittest.TestCase):
         self.assertEqual(result.model, "elevenlabs/model")
 
     def test_one_to_one_on_elevenlabs_does_not_diarize(self):
+        """Avoid requesting diarization for a one-to-one ElevenLabs call."""
         result = self.call("elevenlabs")
         self.assertFalse(self.sent[1]["diarize"])
         self.assertEqual(result.segments[-1]["speaker"], "Them")
 
     def test_pause_markers_still_merge_in(self):
+        """Merge saved pause markers into a cloud call transcript."""
         session = self.dir / "c_session.json"
         session.write_text('{"pauses": [{"at": 3.5, "length": 12}]}')
         result = calls.transcribe_call(self.me, self.them, my_name="Bob", their_count=1,
@@ -469,6 +635,7 @@ class CloudCallTests(unittest.TestCase):
         self.assertTrue(any(s.get("marker") for s in result.segments))
 
     def test_not_set_up(self):
+        """Fail early when a cloud call has no configured gateway."""
         with mock.patch.object(hailiq, "default_client", return_value=None), \
                 self.assertRaisesRegex(pipeline.PipelineError, "HAILIQ_KEY"):
             calls.transcribe_call(self.me, self.them, my_name="Bob", their_count=1,

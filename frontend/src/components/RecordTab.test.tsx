@@ -1,3 +1,9 @@
+/**
+ * Tests for choosing sources, recording controls, call jobs, and cloud engine settings on the
+ * Record tab.
+ * @module
+ */
+
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Job } from "../api";
@@ -23,6 +29,12 @@ const APPS = {
   default: "us.zoom.xos",
 };
 
+/**
+ * Create a running call job fixture.
+ *
+ * @param extra - Job fields to override.
+ * @returns The simulated call job.
+ */
 const job = (extra: Partial<Job> = {}): Job => ({
   id: "j1",
   kind: "call",
@@ -34,6 +46,12 @@ const job = (extra: Partial<Job> = {}): Job => ({
   ...extra,
 });
 
+/**
+ * Install fixture responses for recording actions and the saved transcript.
+ *
+ * @param extra - Additional or replacement mock routes.
+ * @returns The installed fetch spy.
+ */
 function routes(extra: Record<string, unknown> = {}) {
   return mockFetch({
     "GET /api/session": snap("Idle"),
@@ -49,10 +67,23 @@ function routes(extra: Record<string, unknown> = {}) {
   });
 }
 
+/**
+ * Locate a recording control by accessible name.
+ *
+ * @param name - Pattern matching the button's label.
+ * @returns The matching button element.
+ */
 const button = (name: RegExp) => screen.getByRole("button", { name });
+/**
+ * Deliver a recording or job snapshot inside React's test update boundary.
+ *
+ * @param s - Fixture snapshot to send.
+ * @returns The React act result for the update.
+ */
 const push = (s: ReturnType<typeof snap>) => act(() => FakeWebSocket.last.push(s));
 
 beforeEach(installFakeWebSocket);
+/** Unmount the form and restore the real browser globals and mocks. */
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
@@ -169,7 +200,19 @@ describe("RecordTab", () => {
 });
 
 describe("RecordTab with the cloud engines", () => {
+  /**
+   * Locate the mounted Record tab's engine chooser.
+   *
+   * @returns The engine select element.
+   */
   const engine = () => screen.getByLabelText("Engine") as HTMLSelectElement;
+  /**
+   * Simulate saved tracks and click Finish so the test can inspect the chosen options.
+   *
+   * @param spy - Fetch spy that records the Finish request.
+   * @returns A promise for the decoded Finish request body.
+   * @throws SyntaxError if the request body is not valid JSON.
+   */
   const stopAndFinish = async (spy: ReturnType<typeof mockFetch>) => {
     push(snap("Stopped", { tracks: ["/r/call_me.wav", "/r/call_them.wav"] }));
     fireEvent.click(button(/finish/i));
@@ -177,6 +220,7 @@ describe("RecordTab with the cloud engines", () => {
     return JSON.parse(String(calls(spy, "POST", "/api/session/finish")[0][1]!.body));
   };
 
+  /** Clear the saved engine so each test can choose independently. */
   afterEach(() => localStorage.clear());
 
   it("has no picker when HailIQ isn't set up", async () => {

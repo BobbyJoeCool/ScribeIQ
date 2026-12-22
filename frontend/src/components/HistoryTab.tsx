@@ -1,3 +1,8 @@
+/**
+ * Transcript History list and the detail view for the selected transcript.
+ * @module
+ */
+
 import { useCallback, useEffect, useState } from "react";
 import { api, formatDuration, type TranscriptSummary } from "../api";
 import { useAction } from "../toasts";
@@ -6,16 +11,27 @@ import styles from "./HistoryTab.module.css";
 import layout from "./layout.module.css";
 import TranscriptView from "./TranscriptView";
 
+/**
+ * Read saved transcripts and show the current selection and its available actions.
+ *
+ * @returns The History list and its detail pane.
+ */
 export default function HistoryTab() {
   const [items, setItems] = useState<TranscriptSummary[] | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const run = useAction();
 
+  /**
+   * Refresh the saved transcript list and surface request errors as toasts.
+   *
+   * @returns A promise that settles after the list request.
+   */
   const load = useCallback(async () => {
     const list = await run(api.transcripts);
     if (list) setItems(list);
   }, [run]);
 
+  /** Load the saved list when the History tab mounts. */
   useEffect(() => {
     load();
   }, [load]);

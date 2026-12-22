@@ -1,7 +1,17 @@
+/**
+ * Tests for toast roles, dismissal, duplicate messages, and failed async actions.
+ * @module
+ */
+
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider, useAction, useToast } from "./toasts";
 
+/**
+ * Supply controls that trigger different notification scenarios.
+ *
+ * @returns Buttons for info, errors, and async rejections.
+ */
 function Buttons() {
   const toast = useToast();
   const run = useAction();
@@ -15,6 +25,11 @@ function Buttons() {
   );
 }
 
+/**
+ * Mount the notification controls with the real toast provider.
+ *
+ * @returns The Testing Library render result.
+ */
 const renderToasts = () =>
   render(
     <ToastProvider>
@@ -22,7 +37,9 @@ const renderToasts = () =>
     </ToastProvider>,
   );
 
+/** Use fake timers so toast expiry can be tested without waiting. */
 beforeEach(() => vi.useFakeTimers());
+/** Unmount the toast provider and restore real timers. */
 afterEach(() => {
   cleanup();
   vi.useRealTimers();

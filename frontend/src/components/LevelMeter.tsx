@@ -1,7 +1,18 @@
+/**
+ * Audio level meter used for the microphone and system tracks.
+ * @module
+ */
+
 import styles from "./LevelMeter.module.css";
 
-/** Horizontal level meter. Speech rarely peaks near 1.0, so levels are boosted
- *  to make normal talking fill most of the bar. */
+/**
+ * Display the peak audio level, boosted so typical speech fills more of the bar.
+ *
+ * @param props - Meter props.
+ * @param props.label - Name of the track shown beside the bar.
+ * @param props.level - Peak amplitude reported by the recorder, from zero to one.
+ * @returns The labeled audio level meter.
+ */
 export default function LevelMeter({ label, level }: { label: string; level: number }) {
   const pct = Math.min(100, Math.round(level * 150));
   return (

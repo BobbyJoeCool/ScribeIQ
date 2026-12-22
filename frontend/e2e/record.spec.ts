@@ -1,3 +1,8 @@
+/**
+ * Browser coverage for recording, live meters, pause and resume, and the final call transcript.
+ * @module
+ */
+
 import { expect, test } from "@playwright/test";
 import { openApp, transcriptView } from "./helpers";
 

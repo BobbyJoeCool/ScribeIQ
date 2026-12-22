@@ -31,13 +31,33 @@ BUSY_MESSAGE = ("ScribeIQ is still recording or transcribing. Quit anyway? "
 
 
 def free_port() -> int:
+    """Ask macOS for a free port on the loopback interface.
+
+    Returns:
+        The assigned port number, released when the socket closes.
+
+    Raises:
+        OSError: The socket could not be opened or bound.
+    """
     with socket.socket() as s:
+        # Port zero lets macOS pick an unused port.
         s.bind((HOST, 0))
         return s.getsockname()[1]
 
 
 def start_server(app, port: int) -> tuple[uvicorn.Server, threading.Thread]:
-    """Run uvicorn in a background thread and wait until it accepts requests."""
+    """Run uvicorn in a background thread and wait until it accepts requests.
+
+    Args:
+        app: FastAPI application to serve.
+        port: Loopback port the server should bind.
+
+    Returns:
+        The Uvicorn server and its background thread, once the server is ready.
+
+    Raises:
+        SystemExit: The server thread exited before it began accepting requests.
+    """
     server = uvicorn.Server(uvicorn.Config(app, host=HOST, port=port, log_level="warning"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -49,18 +69,33 @@ def start_server(app, port: int) -> tuple[uvicorn.Server, threading.Thread]:
 
 
 def stop_server(server: uvicorn.Server, thread: threading.Thread) -> None:
+    """Request Uvicorn shutdown so the API can save active audio.
+
+    Args:
+        server: Uvicorn server to stop.
+        thread: Server thread to wait on, for up to 15 seconds.
+    """
     server.should_exit = True  # runs the API's shutdown, which saves any recording
     thread.join(timeout=15)
 
 
 def open_window(url: str, studio) -> None:
+    """Open the desktop window, enable downloads, and run its event loop.
+
+    Args:
+        url: URL to load in the window.
+        studio: API state used to decide whether closing the window needs confirmation.
+
+    Raises:
+        ImportError: The pywebview package is unavailable.
+    """
     import webview
 
     webview.settings["ALLOW_DOWNLOADS"] = True
     window = webview.create_window("ScribeIQ", url, width=1240, height=860, min_size=(900, 640))
 
     def on_closing():
-        # Runs before pywebview decides whether to ask; only ask while busy.
+        """Update the confirmation flag before pywebview decides whether to prompt."""
         window.confirm_close = studio.busy
 
     window.events.closing += on_closing
@@ -68,6 +103,13 @@ def open_window(url: str, studio) -> None:
 
 
 def main() -> None:
+    """Parse launcher flags, start the loopback API, and open ScribeIQ. Shut down the
+    recorder and server when the window closes or browser mode is interrupted.
+
+    Raises:
+        SystemExit: The command-line flags are invalid, the front end needs a build, or the
+            server fails to start.
+    """
     parser = argparse.ArgumentParser(description="Run the ScribeIQ app.")
     parser.add_argument("--browser", action="store_true",
                         help="open in the default browser instead of a window")

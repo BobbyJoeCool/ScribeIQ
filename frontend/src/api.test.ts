@@ -1,9 +1,21 @@
+/**
+ * Tests for API methods, payloads, readable errors, and display time formatting.
+ * @module
+ */
+
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError, formatClock, formatDuration, formatTimestamp } from "./api";
 import { mockFetch } from "./test-utils";
 
+/** Restore the actual fetch implementation after each test. */
 afterEach(() => vi.restoreAllMocks());
 
+/**
+ * Read the HTTP details of the most recent mocked request.
+ *
+ * @param spy - Fetch spy with at least one recorded call.
+ * @returns The requested URL, method, and body.
+ */
 const lastCall = (spy: ReturnType<typeof mockFetch>) => {
   const [url, init] = spy.mock.calls[spy.mock.calls.length - 1];
   return { url: String(url), method: init?.method ?? "GET", body: init?.body };
@@ -72,6 +84,13 @@ describe("api calls", () => {
 });
 
 describe("api errors", () => {
+  /**
+   * Simulate a failed HTTP response.
+   *
+   * @param status - Failure status code.
+   * @param body - Raw response body.
+   * @returns The installed fetch spy.
+   */
   const fail = (status: number, body: string) =>
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(body, { status }));
 

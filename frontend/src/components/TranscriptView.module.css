@@ -1,3 +1,5 @@
+/* Transcript cards, speaker turns, pause markers, and editing controls. */
+
 .view {
   display: flex;
   flex-direction: column;
@@ -61,6 +63,7 @@
   text-underline-offset: 3px;
 }
 
+/* Override the global text input padding for the compact inline editor. */
 .rename {
   padding: 2px 6px !important;
   font-weight: 700;

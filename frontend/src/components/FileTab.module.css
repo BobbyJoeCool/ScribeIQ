@@ -1,3 +1,5 @@
+/* File transcription form and drag-and-drop states. */
+
 .form {
   display: flex;
   flex-direction: column;

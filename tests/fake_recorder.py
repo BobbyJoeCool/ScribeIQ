@@ -20,6 +20,7 @@ if sys.argv[1:] == ["--list-apps"]:
         print(f"APP {bundle_id}\t{name}", flush=True)
     sys.exit(0)
 
+# The parent sends alternating flags and values. Pair them without changing the recorder protocol.
 args = dict(zip(sys.argv[1::2], sys.argv[2::2]))
 out, name = Path(args["--out-dir"]), args["--name"]
 app = args.get("--app")
@@ -41,6 +42,7 @@ for line in sys.stdin:
         print("RECORDING", flush=True)
     elif cmd == "stop":
         break
+# Both Stop and EOF save placeholder tracks so tests can exercise the real shutdown path.
 me, them = out / f"{name}_me.wav", out / f"{name}_them.wav"
 me.write_bytes(b"RIFF"); them.write_bytes(b"RIFF")
 print(f"SAVED {me} {them}", flush=True)

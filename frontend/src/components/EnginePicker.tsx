@@ -1,3 +1,8 @@
+/**
+ * Shared transcription engine selection, browser persistence, and Local fallback UI.
+ * @module
+ */
+
 import { useCallback, useEffect, useState } from "react";
 import type { Engine, Settings } from "../api";
 import styles from "./EnginePicker.module.css";
@@ -17,6 +22,11 @@ const HINTS: Record<Engine, string> = {
   elevenlabs: "Higher accuracy; uses this month's ElevenLabs credits.",
 };
 
+/**
+ * Read the engine preference from browser storage.
+ *
+ * @returns The stored choice, or null if unavailable.
+ */
 function saved(): Engine | null {
   try {
     return localStorage.getItem(ENGINE_KEY) as Engine | null;
@@ -25,21 +35,41 @@ function saved(): Engine | null {
   }
 }
 
-/** The engine both tabs use, remembered in this browser. A remembered engine that the
- *  server no longer offers (HailIQ not set up) falls back to Local. */
+/**
+ * Keep both mounted forms on the same engine and restore a supported saved choice.
+ *
+ * @param settings - Engines offered by the API, if settings have loaded.
+ * @returns The selected engine and a setter that updates browser storage and the other form.
+ */
 export function useEngine(settings: Settings | null): [Engine, (engine: Engine) => void] {
   const [engine, setEngineState] = useState<Engine>("local");
 
+  /** Restore a supported preference and listen for changes from the other mounted form. */
   useEffect(() => {
     if (!settings) return;
+    /**
+     * Apply an engine only if the server still offers it.
+     *
+     * @param next - Candidate from storage or the other form.
+     */
     const follow = (next: Engine | null) =>
       setEngineState(next && settings.engines.includes(next) ? next : "local");
     follow(saved());
+    /**
+     * Read the new engine from the shared preference event.
+     *
+     * @param e - Window event carrying the selected engine.
+     */
     const onChange = (e: Event) => follow((e as CustomEvent<Engine>).detail);
     window.addEventListener(CHANGED, onChange);
     return () => window.removeEventListener(CHANGED, onChange);
   }, [settings]);
 
+  /**
+   * Apply the new engine, try to persist it, and notify the other form on this page.
+   *
+   * @param next - Engine selected by the user.
+   */
   const setEngine = useCallback((next: Engine) => {
     setEngineState(next);
     try {
@@ -47,13 +77,23 @@ export function useEngine(settings: Settings | null): [Engine, (engine: Engine) 
     } catch {
       // private browsing: the choice just isn't remembered
     }
+    // Use a window event to reach the other picker in the same document.
     window.dispatchEvent(new CustomEvent(CHANGED, { detail: next }));
   }, []);
 
   return [engine, setEngine];
 }
 
-/** The engine select. Hidden when Local is the only engine. */
+/**
+ * Show the available engines and the selected engine's audio and credit policy.
+ *
+ * @param props - Picker props.
+ * @param props.settings - Settings containing the available engines.
+ * @param props.engine - Currently selected engine.
+ * @param props.onChange - Callback for a new engine choice.
+ * @param props.disabled - Whether selection is locked.
+ * @returns The picker, or null when Local is the only choice.
+ */
 export default function EnginePicker({
   settings,
   engine,
@@ -84,8 +124,15 @@ export default function EnginePicker({
   );
 }
 
-/** A failed cloud job that could run on this Mac instead. Nothing reruns on its own: the
- *  button only switches the engine, and the user starts the job again. */
+/**
+ * Show a recoverable cloud failure and offer to switch to Local. The user can start another job
+ * after choosing it.
+ *
+ * @param props - Error and fallback props.
+ * @param props.message - Failure text to display.
+ * @param props.onUseLocal - Callback that selects Local.
+ * @returns The failure alert and engine switch button.
+ */
 export function OfferLocal({ message, onUseLocal }: { message: string; onUseLocal: () => void }) {
   return (
     <div className={styles.offer} role="alert">

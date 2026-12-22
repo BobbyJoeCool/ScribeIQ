@@ -13,19 +13,43 @@ from . import pipeline
 
 
 def label_my_segments(segments: list, my_name: str) -> list:
+    """Label each microphone segment with the local speaker's name.
+
+    Args:
+        segments: Timestamped microphone segments.
+        my_name: Display name to use for the local speaker.
+
+    Returns:
+        Copies of the segments with their speaker field set.
+    """
     return [{**seg, "speaker": my_name} for seg in segments]
 
 
 def label_their_segments(segments: list, turns: list | None, single_name: str = "Them") -> list:
-    """No turns (one person on the other end) -> everyone is single_name.
-    Otherwise use the diarization turns, renamed to Speaker 1, Speaker 2, ..."""
+    """Label the remote track with one name or with numbered speakers from diarization.
+
+    Args:
+        segments: Timestamped segments from the remote track.
+        turns: Optional speaker turns from diarization.
+        single_name: Label for a remote track with no turns.
+
+    Returns:
+        Copies of the segments with speaker labels.
+    """
     if not turns:
         return [{**seg, "speaker": single_name} for seg in segments]
     return pipeline.friendly_speaker_names(pipeline.assign_speakers(segments, turns))
 
 
 def pause_markers(pauses: list) -> list:
-    """Session pauses ([{"at": seconds, "length": seconds}]) as transcript markers."""
+    """Convert recorded pauses into standalone transcript notes.
+
+    Args:
+        pauses: Pauses with a recorded-time position and a wall-clock length.
+
+    Returns:
+        Marker segments that can be merged with the audio segments.
+    """
     return [
         {"start": p["at"], "end": p["at"], "text": "", "speaker": "",
          "marker": f"recording paused for {format_duration(p['length'])}"}
@@ -35,7 +59,17 @@ def pause_markers(pauses: list) -> list:
 
 def merge_tracks(mine: list, theirs: list, markers: list = ()) -> list:
     """Interleave both sides (and any markers) by start time. Ties keep the
-    order mine, theirs, markers so output is stable."""
+    order mine, theirs, markers so output is stable.
+
+    Args:
+        mine: Labeled microphone segments.
+        theirs: Labeled segments from the other side of the call.
+        markers: Optional pause marker segments.
+
+    Returns:
+        All segments in playback order, retaining overlapping speech.
+    """
+    # Sort ties by track order, then by each item's original position within that track.
     tagged = ([(seg["start"], 0, i, seg) for i, seg in enumerate(mine)]
               + [(seg["start"], 1, i, seg) for i, seg in enumerate(theirs)]
               + [(seg["start"], 2, i, seg) for i, seg in enumerate(markers)])
@@ -43,12 +77,28 @@ def merge_tracks(mine: list, theirs: list, markers: list = ()) -> list:
 
 
 def rename_speakers(merged: list, mapping: dict) -> list:
-    """Apply user-chosen names, e.g. {"Speaker 1": "Dave"}."""
+    """Apply user-chosen names, e.g. {"Speaker 1": "Dave"}.
+
+    Args:
+        merged: Labeled transcript segments.
+        mapping: Existing speaker names mapped to replacement names.
+
+    Returns:
+        Copies of segments with the chosen speaker names.
+    """
     return [{**seg, "speaker": mapping.get(seg["speaker"], seg["speaker"])} for seg in merged]
 
 
 def parse_rename_text(text: str) -> dict:
-    """"Speaker 1 = Dave, Them = Sarah" (or one per line) -> mapping."""
+    """Parse old and new speaker names from a comma- or newline-separated list of
+    assignments.
+
+    Args:
+        text: Text such as "Speaker 1 = Dave, Them = Sarah".
+
+    Returns:
+        A rename mapping with blank or incomplete assignments omitted.
+    """
     mapping = {}
     for part in text.replace("\n", ",").split(","):
         if "=" in part:
@@ -59,12 +109,32 @@ def parse_rename_text(text: str) -> dict:
 
 
 def format_duration(seconds: float) -> str:
+    """Format a pause length for a transcript note.
+
+    Args:
+        seconds: Pause length in seconds.
+
+    Returns:
+        A whole-second duration such as "8s" or "2m 08s".
+    """
     seconds = int(round(seconds))
     m, s = divmod(seconds, 60)
     return f"{m}m {s:02d}s" if m else f"{s}s"
 
 
 def load_session(session_path: Path) -> dict:
+    """Read the recording metadata used to recover pause notes.
+
+    Args:
+        session_path: Path to the optional session JSON.
+
+    Returns:
+        Parsed session metadata, or an empty dictionary when the file is absent.
+
+    Raises:
+        OSError: The session file could not be read.
+        json.JSONDecodeError: The session file contains malformed JSON.
+    """
     if session_path and Path(session_path).exists():
         return json.loads(Path(session_path).read_text())
     return {}
@@ -73,11 +143,30 @@ def load_session(session_path: Path) -> dict:
 def transcribe_call(me_wav: Path, them_wav: Path, *, my_name: str, their_count: int,
                     model: str, session_path: Path | None = None, progress=None,
                     engine: str = "local", client=None):
-    """Full call pipeline. their_count is how many people are on the other end
-    (1 skips diarization, so no Hugging Face token is needed for 1:1 calls).
+    """Transcribe both recording tracks and merge them with any pause notes. Local runs
+    Whisper and optional pyannote using temporary WAVs. Cloud engines send the tracks
+    separately through HailIQ so the microphone retains its own speaker label.
 
-    engine "local" returns the merged segments. "groq" and "elevenlabs" send each track to
-    HailIQ separately (so labelling by track still works) and return a pipeline.Result."""
+    Args:
+        me_wav: Microphone track path.
+        them_wav: Other side's track path.
+        my_name: Display name for the microphone speaker.
+        their_count: Expected voices on the other side. One skips diarization.
+        model: Whisper model for Local.
+        session_path: Optional session metadata for pause notes.
+        progress: Optional callback receiving completion fraction and status text.
+        engine: Transcription engine ID.
+        client: Optional HailIQ client override.
+
+    Returns:
+        Merged segments for Local, or a pipeline.Result with the cloud model.
+
+    Raises:
+        pipeline.PipelineError: The input, engine, required setup, or cloud request failed.
+        OSError: A local track, temporary file, or session file could not be read or
+            managed.
+        json.JSONDecodeError: Session metadata is malformed.
+    """
     progress = progress or (lambda fraction, desc: None)
     pipeline.check_engine(engine)
     if engine in pipeline.CLOUD_ENGINES:
@@ -121,9 +210,28 @@ def transcribe_call(me_wav: Path, them_wav: Path, *, my_name: str, their_count: 
 def transcribe_call_in_cloud(me_wav: Path, them_wav: Path, engine: str, *, my_name: str,
                              their_count: int, session_path: Path | None = None,
                              progress=None, client=None) -> "pipeline.Result":
-    """Both tracks through HailIQ. Groq: silences cut first (Whisper invents text in them),
-    and a group call's other side is diarized with pyannote here. ElevenLabs: it labels the
-    other side's speakers itself."""
+    """Send both tracks through HailIQ. Groq trims silence before transcription and uses
+    local pyannote for group calls. ElevenLabs supplies its own speaker labels.
+
+    Args:
+        me_wav: Microphone track path.
+        them_wav: Other side's track path.
+        engine: Cloud engine ID, groq or elevenlabs.
+        my_name: Display name for the microphone speaker.
+        their_count: Expected voices on the other side. One skips speaker identification.
+        session_path: Optional session metadata for pause notes.
+        progress: Optional callback receiving completion fraction and status text.
+        client: Optional HailIQ client override.
+
+    Returns:
+        The merged transcript segments and provider model.
+
+    Raises:
+        pipeline.PipelineError: Required setup, audio preparation, or transcription failed.
+        OSError: A local track, temporary file, or session file could not be read or
+            managed.
+        json.JSONDecodeError: Session metadata is malformed.
+    """
     from . import hailiq
 
     progress = progress or (lambda fraction, desc: None)
@@ -145,6 +253,7 @@ def transcribe_call_in_cloud(me_wav: Path, them_wav: Path, engine: str, *, my_na
     if not group:
         their_segments = label_their_segments(theirs.segments, None)
     elif groq:
+        # Diarize the original remote track so the turns line up with restored timestamps.
         progress(0.80, "Identifying speakers...")
         wav = pipeline.prepare_audio(str(them_wav))
         try:

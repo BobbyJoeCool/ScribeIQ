@@ -1,3 +1,8 @@
+/**
+ * Browser coverage for listing, inspecting, and moving saved transcripts to Trash.
+ * @module
+ */
+
 import { expect, test } from "@playwright/test";
 import { createTranscript, openApp, openTab, transcriptView } from "./helpers";
 

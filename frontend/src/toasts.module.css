@@ -1,3 +1,5 @@
+/* Notification stack, toast severity accents, and dismissal control. */
+
 .stack {
   position: fixed;
   right: 20px;

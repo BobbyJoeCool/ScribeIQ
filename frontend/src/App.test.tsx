@@ -1,8 +1,19 @@
+/**
+ * Tests for the one-time notification about a legacy ElevenLabs credential.
+ * @module
+ */
+
 import { cleanup, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App, { LEGACY_KEY_NOTICE } from "./App";
 import { calls, installFakeWebSocket, mockFetch, renderWithProviders, settings, snap } from "./test-utils";
 
+/**
+ * Stub the settings, session, and audio sources used by the app shell.
+ *
+ * @param legacy - Whether the server reports a leftover ElevenLabs credential.
+ * @returns The fetch spy installed for the test.
+ */
 function routes(legacy: boolean) {
   return mockFetch({
     "GET /api/config": { ...settings, legacy_elevenlabs_key: legacy },
@@ -12,6 +23,7 @@ function routes(legacy: boolean) {
 }
 
 beforeEach(installFakeWebSocket);
+/** Unmount the app and restore browser globals and storage for the next test. */
 afterEach(() => {
   cleanup();
   localStorage.clear();

@@ -1,3 +1,5 @@
+/* Engine selector, provider hint, and Local fallback alert. */
+
 .engine {
   display: flex;
   flex-wrap: wrap;
@@ -9,6 +11,7 @@
   min-width: 220px;
 }
 
+/* Use the shared hint class and align its text beside the select. */
 .engine :global(.hint) {
   padding-bottom: 11px;
 }

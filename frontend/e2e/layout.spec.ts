@@ -1,9 +1,21 @@
+/**
+ * Browser checks for navigation and transcript layout at the minimum desktop window size.
+ * @module
+ */
+
 import { expect, test, type Page } from "@playwright/test";
 import { openApp, openTab, transcriptView } from "./helpers";
 
 // app.py opens the window with min_size=(900, 640).
 test.use({ viewport: { width: 900, height: 640 } });
 
+/**
+ * Check whether the document overflows the viewport horizontally.
+ *
+ * @param page - Playwright page showing the tab under test.
+ * @returns A promise that resolves if the page fits the viewport.
+ * @throws Error if the viewport has horizontal overflow.
+ */
 async function expectNoHorizontalScroll(page: Page) {
   const overflow = await page.evaluate(() => {
     const el = document.scrollingElement!;

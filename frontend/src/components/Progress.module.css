@@ -1,3 +1,5 @@
+/* Transcription progress bar, step label, and percentage. */
+
 .wrap {
   display: flex;
   flex-direction: column;

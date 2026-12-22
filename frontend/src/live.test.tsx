@@ -1,8 +1,18 @@
+/**
+ * Tests for the live recording feed, reconnects, and busy-state detection.
+ * @module
+ */
+
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isBusy, LiveProvider, useLive } from "./live";
 import { FakeWebSocket, installFakeWebSocket, mockFetch, snap } from "./test-utils";
 
+/**
+ * Expose the live provider's connection and recording state to test assertions.
+ *
+ * @returns A paragraph with the current connection and session state.
+ */
 function Probe() {
   const { snapshot, connected } = useLive();
   return (
@@ -12,11 +22,13 @@ function Probe() {
   );
 }
 
+/** Install fake session and WebSocket responses. */
 beforeEach(() => {
   installFakeWebSocket();
   mockFetch({ "GET /api/session": snap("Idle") });
 });
 
+/** Unmount the provider and restore timers, browser globals, and mocks. */
 afterEach(() => {
   cleanup();
   vi.useRealTimers();

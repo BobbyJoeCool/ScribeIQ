@@ -1,3 +1,8 @@
+/**
+ * Tests for server-driven recording controls and transcript views, grouping, and speaker edits.
+ * @module
+ */
+
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Snapshot, Transcript } from "../api";
@@ -5,11 +10,19 @@ import { ToastProvider } from "../toasts";
 import RecordControls from "./RecordControls";
 import TranscriptView, { toBlocks } from "./TranscriptView";
 
+/** Unmount the test view and restore mocks. */
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
 });
 
+/**
+ * Build a recorder snapshot for testing button availability.
+ *
+ * @param state - Session state to display.
+ * @param buttons - Enabled actions as reported by the server.
+ * @returns The simulated session snapshot.
+ */
 const snapshot = (state: Snapshot["state"], buttons: Snapshot["buttons"]): Snapshot => ({
   state,
   buttons,
@@ -24,7 +37,15 @@ const snapshot = (state: Snapshot["state"], buttons: Snapshot["buttons"]): Snaps
 });
 
 describe("RecordControls", () => {
+  /** Ignore action clicks in tests that inspect button state. */
   const noop = () => {};
+  /**
+   * Mount the recording controls for a given session.
+   *
+   * @param s - Fixture snapshot to display.
+   * @param pending - Whether a request is in flight.
+   * @returns The Testing Library render result.
+   */
   const renderControls = (s: Snapshot, pending = false) =>
     render(
       <RecordControls snapshot={s} pending={pending} onRecord={noop} onPauseResume={noop} onStop={noop} onFinish={noop} />,
@@ -72,6 +93,12 @@ describe("toBlocks", () => {
 });
 
 describe("TranscriptView", () => {
+  /**
+   * Return a JSON response built by the supplied fixture handler.
+   *
+   * @param handler - Callback that produces a body for the requested URL and options.
+   * @returns The installed fetch spy.
+   */
   const mockFetch = (handler: (url: string, init?: RequestInit) => unknown) =>
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const body = handler(String(input), init);
