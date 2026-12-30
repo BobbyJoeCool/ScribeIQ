@@ -192,7 +192,7 @@ class ClientTests(unittest.TestCase):
 
     def test_long_gemini_uploads_are_spaced_out(self):
         """Wait a minute between parts that would pass the free tier's allowance."""
-        self.assertEqual(self.gemini_waits([3500.0, 3500.0, 3500.0]), [60.0, 60.0])
+        self.assertEqual(self.gemini_waits([1800.01] * 5), [60.0, 60.0])
 
     def test_short_gemini_uploads_do_not_wait(self):
         """Send both tracks of an ordinary call without waiting."""
@@ -248,6 +248,13 @@ class HttpErrorTests(unittest.TestCase):
         e = self.error(401, "Invalid key")
         self.assertIn("HAILIQ_KEY", str(e))
         self.assertEqual((e.status, e.offer_local), (401, True))
+
+    def test_alias_missing_from_hailiq(self):
+        """Say the engine isn't set up when HailIQ has no such alias, and offer Local."""
+        e = hailiq.http_error(FakeResponse(400, {"error": {
+            "message": "Unknown model 'nova'.", "code": "model_not_found"}}), "Deepgram")
+        self.assertIn("HailIQ isn't set up for Deepgram yet", str(e))
+        self.assertTrue(e.offer_local)
 
     def test_out_of_credits_uses_hailiq_message(self):
         """Preserve the gateway's credit message in the job error."""
@@ -550,7 +557,7 @@ class TranscribeAudioTests(unittest.TestCase):
         with mock.patch.object(hailiq, "MAX_UPLOAD", 20_000), \
                 self.assertRaises(hailiq.HailIQError) as caught:
             hailiq.transcribe_audio(client, audio, "elevenlabs")
-        self.assertIn("Use Local or Groq instead", str(caught.exception))
+        self.assertIn("Use Local, Groq or Gemini instead", str(caught.exception))
         self.assertEqual((caught.exception.status, caught.exception.offer_local), (413, True))
         self.assertEqual(client.uploads, [])
 

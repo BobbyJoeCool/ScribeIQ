@@ -125,7 +125,7 @@ Needs the `scribeiq` key on Voyager (mode `free`, privacy `open`, paid use allow
 1. Run `python app.py`. Both tabs show **Engine** with Local, Groq, Gemini, ElevenLabs and Deepgram.
 2. Transcribe a short two-speaker clip with each cloud engine. Speakers are labeled, renaming works, and History shows each engine's name.
 3. Record a short 1:1 call with a long silent stretch and finish it with Groq. No invented lines appear in the silence, and the timestamps after it match the recording.
-4. Transcribe a file over about 2 h 15 min with Groq: progress shows "part 1 of N", and the timestamps carry on across parts. The same file with ElevenLabs is refused with "Use Local or Groq instead".
+4. Transcribe a file over about 2 h 15 min with Groq: progress shows "part 1 of N", and the timestamps carry on across parts. The same file with ElevenLabs is refused with "Use Local, Groq or Gemini instead".
 5. Stop HailIQ (or turn off Tailscale) and transcribe with Groq: the error names HailIQ and offers **Use Local instead**.
-6. Transcribe a file over 15 minutes with Gemini, with speakers: pyannote labels them. With `HF_TOKEN` blank it is refused before the upload.
+6. Transcribe a file over 15 minutes with Gemini, with speakers: pyannote labels them. With `HF_TOKEN` blank it is refused before the upload. Over 30 minutes, progress shows "part 1 of N" and nothing is missing at the end of a part.
 7. Run one WFM episode: `python3 DevNotes/WFM/transcribe_all.py --episodes <n> --engine groq` (move any existing `WFM-EP<n>.txt` aside first), and check `/process` reads it unchanged.

@@ -14,9 +14,9 @@ where the audio goes:
 
 ScribeIQ holds only HAILIQ_URL and HAILIQ_KEY (see .env.example); provider keys live on
 HailIQ. Audio is compressed to mono 16 kHz Opus first. HailIQ takes 25 MB per upload, about
-2 h 15 min at 24 kbps, and sends Gemini at most an hour: a longer Groq or Gemini file is split
-into parts and the timestamps stitched back together. ElevenLabs and Deepgram are never split,
-because their speaker numbers restart in every part.
+2 h 15 min at 24 kbps, and Gemini gets at most 30 minutes at a time: a longer Groq or Gemini
+file is split into parts and the timestamps stitched back together. ElevenLabs and Deepgram
+are never split, because their speaker numbers restart in every part.
 
 For a call track sent to Groq or Gemini, long silences are cut out first and the timestamps
 mapped back, since those models can invent text in silence and can't be told to skip it.
@@ -46,8 +46,8 @@ TRIMMED = ("groq", "gemini")  # call tracks lose their long silences before uplo
 # Gemini's limits, each a little under the real one (15 min with speakers, 60 min without,
 # about 66 min of audio a minute on the free tier) because compressing adds a few milliseconds.
 GEMINI_SPEAKER_SECONDS = 15 * 60 - 1
-GEMINI_PART_SECONDS = 59 * 60
-GEMINI_SECONDS_PER_MINUTE = 60 * 60
+GEMINI_PART_SECONDS = 30 * 60  # not the full hour: Gemini can end a long transcript early
+GEMINI_SECONDS_PER_MINUTE = 62 * 60  # room for two full parts, which run slightly over
 MAX_UPLOAD = 24_000_000  # HailIQ takes 25 MB; leave room for the form around the file
 OPUS_BITRATE = "24k"
 UPLOAD_TIMEOUT = (15, 1900)  # (connect, read): HailIQ gives one transcription 30 minutes
@@ -216,15 +216,19 @@ def http_error(resp, name: str) -> HailIQError:
     Returns:
         An error with the HTTP status and any eligibility for a Local retry.
     """
-    message = ""
+    message = reason = ""
     try:
         error = resp.json().get("error")
         if isinstance(error, dict):
             message = str(error.get("message") or "")
+            reason = error.get("code")
     except (ValueError, AttributeError):
         pass
     code = resp.status_code
     said = f" HailIQ said: {message}" if message else ""
+    if reason == "model_not_found" and code == 400:  # the alias isn't in HailIQ's models.yaml
+        return HailIQError(f"HailIQ isn't set up for {name} yet.{said}", status=code,
+                           offer_local=True)
     if code == 401:
         return HailIQError("HailIQ refused ScribeIQ's key. Check HAILIQ_KEY in .env.",
                            status=code, offer_local=True)
@@ -531,7 +535,7 @@ def too_long(name: str) -> HailIQError:
     """
     return HailIQError(
         f"This audio is too long to send to {name} in one piece (over about 2 h 15 "
-        "min). Use Local or Groq instead.", status=413, offer_local=True)
+        "min). Use Local, Groq or Gemini instead.", status=413, offer_local=True)
 
 
 def require_one_piece(source: Path, engine: str) -> None:

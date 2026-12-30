@@ -118,7 +118,9 @@ class StubAppTests(unittest.TestCase):
     def test_cloud_file_records_the_engine_and_model(self):
         """Persist the cloud engine and fixture model for a file job."""
         for engine, name, model in (("groq", "Groq", "groq/whisper-large-v3-turbo"),
-                                    ("elevenlabs", "ElevenLabs", "elevenlabs/scribe_v3")):
+                                    ("elevenlabs", "ElevenLabs", "elevenlabs/scribe_v3"),
+                                    ("deepgram", "Deepgram", "deepgram/nova-3"),
+                                    ("gemini", "Gemini", "gemini/gemini-transcribe-1")):
             r = self.client.post("/api/files/transcribe",
                                  files={"file": ("ep.mp3", b"x", "audio/mpeg")},
                                  data={"engine": engine})
