@@ -13,13 +13,20 @@ const CHANGED = "scribeiq:engine"; // tells the other tab's picker, which stays 
 export const ENGINE_LABELS: Record<Engine, string> = {
   local: "Local",
   groq: "Groq",
+  gemini: "Gemini",
   elevenlabs: "ElevenLabs",
+  deepgram: "Deepgram",
 };
+
+/** Engines whose speakers always come from pyannote on this Mac, which needs HF_TOKEN. */
+export const ALWAYS_PYANNOTE: readonly Engine[] = ["local", "groq"];
 
 const HINTS: Record<Engine, string> = {
   local: "Private: stays on this Mac.",
   groq: "Free; the audio goes to Groq through HailIQ.",
+  gemini: "Free; Google may use the audio to improve its products.",
   elevenlabs: "Higher accuracy; uses this month's ElevenLabs credits.",
+  deepgram: "Uses your Deepgram credit; the audio goes to Deepgram through HailIQ.",
 };
 
 /**

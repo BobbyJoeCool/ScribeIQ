@@ -4,7 +4,8 @@ speaker-labeled) text out. Runs on-device by default.
 - Transcription: MLX Whisper (Metal-accelerated on Apple Silicon).
 - Speaker identification: pyannote.audio (needs a free Hugging Face token).
 - Optional cloud engines through HailIQ (see hailiq.py): "groq" (Groq's hosted Whisper,
-  speakers still from pyannote here) and "elevenlabs" (ElevenLabs labels the speakers).
+  speakers still from pyannote here), "gemini" (Gemini labels speakers up to 15 minutes,
+  pyannote beyond that), "elevenlabs" and "deepgram" (both label the speakers themselves).
 
 Models are loaded one at a time and released between steps, so a long file
 never holds Whisper and pyannote in memory together.
@@ -551,8 +552,9 @@ def unique_path(folder: Path, name: str, suffix: str) -> Path:
     return path
 
 
-ENGINES = ("local", "groq", "elevenlabs")
-CLOUD_ENGINES = ("groq", "elevenlabs")
+ENGINES = ("local", "groq", "gemini", "elevenlabs", "deepgram")
+CLOUD_ENGINES = ENGINES[1:]
+ALWAYS_PYANNOTE = ("local", "groq")  # speakers need HF_TOKEN whatever the audio's length
 
 
 def unpack(result, model: str) -> tuple[list, str | None]:
@@ -581,6 +583,23 @@ def check_engine(engine: str) -> None:
     """
     if engine not in ENGINES:
         raise PipelineError(f"Unknown engine '{engine}'. Choose one of: {', '.join(ENGINES)}.")
+
+
+def require_token_for(engine: str) -> None:
+    """Check HF_TOKEN before an upload whose speakers pyannote will label on this Mac.
+
+    Args:
+        engine: Cloud engine ID.
+
+    Raises:
+        PipelineError: The token is missing. For Gemini the message explains why this
+            audio needs one when shorter audio doesn't.
+    """
+    if engine == "gemini" and not os.environ.get("HF_TOKEN"):
+        raise PipelineError("Gemini labels speakers only on audio up to 15 minutes. Longer "
+                            "audio is labeled on this Mac, which needs HF_TOKEN in .env (see "
+                            "README). Add it, or use ElevenLabs or Deepgram.")
+    require_hf_token()
 
 
 def transcribe_source(source: str, *, model: str = "large-v3", identify_speakers: bool = True,
@@ -633,9 +652,9 @@ def transcribe_source(source: str, *, model: str = "large-v3", identify_speakers
 
 def transcribe_in_cloud(source: str, engine: str, *, identify_speakers: bool = True,
                         num_speakers: int | None = None, progress=None, client=None) -> Result:
-    """Upload an audio source through HailIQ. Groq applies optional pyannote labels on
-    this Mac, and ElevenLabs can label speakers itself. A successful job removes any
-    cached download.
+    """Upload an audio source through HailIQ. The provider labels the speakers when it can
+    (see hailiq.labels_speakers), otherwise pyannote does on this Mac. A successful job
+    removes any cached download.
 
     Args:
         source: Local path or remote audio URL.
@@ -658,15 +677,17 @@ def transcribe_in_cloud(source: str, engine: str, *, identify_speakers: bool = T
     client = client or hailiq.default_client()
     if client is None:
         raise PipelineError(hailiq.NOT_SET_UP)
-    local_speakers = identify_speakers and engine == "groq"
-    if local_speakers:
-        require_hf_token()  # fail before the upload, not after
+    if identify_speakers and engine in ALWAYS_PYANNOTE:
+        require_hf_token()  # fail before a download, not after
     progress(0.05, "Preparing audio...")
     raw = fetch_url(source) if is_url(source) else Path(source).expanduser()
     if not raw.exists():
         raise PipelineError(f"File not found: {raw}")
+    local_speakers = identify_speakers and not hailiq.labels_speakers(engine, raw)
+    if local_speakers:
+        require_token_for(engine)  # Gemini: only now is the length known
     reply = hailiq.transcribe_audio(client, raw, engine,
-                                    diarize=identify_speakers and engine == "elevenlabs",
+                                    diarize=identify_speakers and not local_speakers,
                                     num_speakers=num_speakers, progress=progress,
                                     step=(0.15, 0.65 if local_speakers else 0.95))
     segments = reply.segments

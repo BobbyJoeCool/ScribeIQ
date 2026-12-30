@@ -7,7 +7,7 @@ import { useEffect, useRef, useState, type DragEvent } from "react";
 import { api, type Settings } from "../api";
 import { useLive } from "../live";
 import { useToast } from "../toasts";
-import EnginePicker, { OfferLocal, useEngine } from "./EnginePicker";
+import EnginePicker, { ALWAYS_PYANNOTE, ENGINE_LABELS, OfferLocal, useEngine } from "./EnginePicker";
 import styles from "./FileTab.module.css";
 import layout from "./layout.module.css";
 import Progress from "./Progress";
@@ -62,7 +62,7 @@ export default function FileTab({ settings }: { settings: Settings | null }) {
   }, [settings]);
 
   const local = engine === "local";
-  const needsToken = engine !== "elevenlabs"; // pyannote on this Mac: Local and Groq
+  const needsToken = ALWAYS_PYANNOTE.includes(engine);
 
   /** Suggest a title from the current audio source until the user supplies one. */
   useEffect(() => {
@@ -252,8 +252,10 @@ export default function FileTab({ settings }: { settings: Settings | null }) {
         <label className={layout.check}>
           <input type="checkbox" checked={identify} onChange={(e) => setIdentify(e.target.checked)} />
           Identify speakers
-          {!needsToken ? (
-            <span className="hint">ElevenLabs labels the speakers; no HF_TOKEN needed.</span>
+          {engine === "gemini" ? (
+            <span className="hint">Gemini labels speakers up to 15 minutes; longer audio needs HF_TOKEN.</span>
+          ) : !needsToken ? (
+            <span className="hint">{ENGINE_LABELS[engine]} labels the speakers; no HF_TOKEN needed.</span>
           ) : (
             <span className={`hint ${identify && settings && !settings.hf_token ? "warn" : ""}`}>
               {identify && settings && !settings.hf_token ? "Needs HF_TOKEN in .env (see README)." : "Slower; needs HF_TOKEN."}

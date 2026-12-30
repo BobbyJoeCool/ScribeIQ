@@ -17,7 +17,7 @@ Stubs:
 - Transcribing a file returns two speakers (or plain lines without speaker
   identification). A file or link whose name contains "bad" fails the way an
   unreadable file does.
-- HailIQ is "set up" with a fake client, so the Groq and ElevenLabs engines are
+- HailIQ is "set up" with a fake client, so the cloud engines are
   offered, but nothing reaches HailIQ: the stubs answer for them. A file (or a
   call whose "your name" is) containing "nocredits" fails the way HailIQ's 402
   does; one containing "offline" fails as if HailIQ can't be reached. Both offer
@@ -62,7 +62,8 @@ def require_enabled(environ=os.environ) -> None:
                          f"Set {ENABLE_VAR}=1 to run it; for real use run app.py.")
 
 
-MODELS = {"groq": "groq/whisper-large-v3-turbo", "elevenlabs": "elevenlabs/scribe_v3"}
+MODELS = {"groq": "groq/whisper-large-v3-turbo", "gemini": "gemini/gemini-transcribe-1",
+          "elevenlabs": "elevenlabs/scribe_v3", "deepgram": "deepgram/nova-3"}
 
 
 class FakeHailIQ:

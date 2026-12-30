@@ -144,6 +144,60 @@ class ClientTests(unittest.TestCase):
         self.assertNotIn("num_speakers", http.posts[0]["data"])
         self.assertNotIn("diarize", http.posts[1]["data"])
 
+    def test_deepgram_asks_for_paid_and_speakers_without_a_count(self):
+        """Ask HailIQ for the paid model, with labels but no speaker count."""
+        http = FakeHttp()
+        self.client(http).transcribe(self.audio, "deepgram", diarize=True, num_speakers=3)
+        data = http.posts[0]["data"]
+        self.assertEqual((data["model"], data["mode"], data["diarize"]),
+                         ("nova", "paid", "true"))
+        self.assertNotIn("num_speakers", data)  # HailIQ refuses one for Deepgram
+
+    def test_gemini_asks_for_speakers_without_a_count_and_stays_free(self):
+        """Use the Gemini alias at the key's own mode, with labels but no speaker count."""
+        http = FakeHttp()
+        with mock.patch.object(hailiq, "audio_duration", return_value=60.0):
+            self.client(http).transcribe(self.audio, "gemini", diarize=True, num_speakers=3)
+        data = http.posts[0]["data"]
+        self.assertEqual((data["model"], data["diarize"]), ("gemini-transcribe", "true"))
+        self.assertNotIn("num_speakers", data)
+        self.assertNotIn("mode", data)
+
+    def gemini_waits(self, lengths):
+        """Upload clips of the given lengths to Gemini on a fake clock.
+
+        Args:
+            lengths: Length of each clip in seconds.
+
+        Returns:
+            The waits the client made, in seconds.
+        """
+        now, waits = [1000.0], []
+
+        def sleep(seconds):
+            """Record a wait and move the fake clock forward.
+
+            Args:
+                seconds: Length of the wait.
+            """
+            waits.append(seconds)
+            now[0] += seconds
+
+        client = hailiq.Client("http://hailiq.test/v1", "sk", http=FakeHttp(),
+                               clock=lambda: now[0], sleep=sleep)
+        with mock.patch.object(hailiq, "audio_duration", side_effect=lengths):
+            for _ in lengths:
+                client.transcribe(self.audio, "gemini")
+        return waits
+
+    def test_long_gemini_uploads_are_spaced_out(self):
+        """Wait a minute between parts that would pass the free tier's allowance."""
+        self.assertEqual(self.gemini_waits([3500.0, 3500.0, 3500.0]), [60.0, 60.0])
+
+    def test_short_gemini_uploads_do_not_wait(self):
+        """Send both tracks of an ordinary call without waiting."""
+        self.assertEqual(self.gemini_waits([1800.0, 1800.0]), [])
+
     def test_auto_language_is_left_to_the_model(self):
         """Omit a language override when detection is automatic."""
         http = FakeHttp()
@@ -500,6 +554,43 @@ class TranscribeAudioTests(unittest.TestCase):
         self.assertEqual((caught.exception.status, caught.exception.offer_local), (413, True))
         self.assertEqual(client.uploads, [])
 
+    def test_deepgram_never_splits(self):
+        """Refuse Deepgram audio that needs more than one upload."""
+        audio = make_audio(self.dir / "a.wav", [(12, True)])
+        client = FakeClient()
+        with mock.patch.object(hailiq, "MAX_UPLOAD", 20_000), \
+                self.assertRaisesRegex(hailiq.HailIQError, "too long to send to Deepgram"):
+            hailiq.transcribe_audio(client, audio, "deepgram", diarize=True)
+        self.assertEqual(client.uploads, [])
+
+    def test_gemini_splits_by_length(self):
+        """Send Gemini audio past its time limit in parts, however small the file is."""
+        audio = make_audio(self.dir / "a.wav", [(12, True)])
+        client = FakeClient()
+        with mock.patch.object(hailiq, "GEMINI_PART_SECONDS", 5):
+            reply = hailiq.transcribe_audio(client, audio, "gemini")
+        self.assertEqual(len(client.uploads), 3)
+        for got, want in zip([s["start"] for s in reply.segments], [0.5, 4.5, 8.5], strict=True):
+            self.assertAlmostEqual(got, want, delta=0.1)
+
+    def test_gemini_within_the_limit_is_one_upload_with_speakers(self):
+        """Keep Gemini's own labels when the audio fits one upload."""
+        audio = make_audio(self.dir / "a.wav", [(3, True)])
+        client = FakeClient([{"segments": [{"start": 0, "end": 1, "text": "Hi.",
+                                            "speaker": "speaker_1"}]}])
+        reply = hailiq.transcribe_audio(client, audio, "gemini", diarize=True)
+        self.assertEqual(len(client.uploads), 1)
+        self.assertEqual(reply.segments[0]["speaker"], "SPEAKER_01")
+
+    def test_who_labels_speakers(self):
+        """Leave speakers to pyannote for Groq, and for Gemini past 15 minutes."""
+        for engine, length, expected in (("groq", 60, False), ("elevenlabs", 7200, True),
+                                         ("deepgram", 7200, True), ("gemini", 895, True),
+                                         ("gemini", 896, False)):
+            with self.subTest(engine=engine, length=length), \
+                    mock.patch.object(hailiq, "audio_duration", return_value=length):
+                self.assertEqual(hailiq.labels_speakers(engine, self.dir / "a.wav"), expected)
+
     def test_not_audio(self):
         """Report an unreadable source as a pipeline error."""
         bad = self.dir / "a.wav"
@@ -624,6 +715,49 @@ class CloudCallTests(unittest.TestCase):
         result = self.call("elevenlabs")
         self.assertFalse(self.sent[1]["diarize"])
         self.assertEqual(result.segments[-1]["speaker"], "Them")
+
+    def test_group_call_on_deepgram_uses_its_speakers(self):
+        """Use Deepgram's labels, with no silence trimming and no token."""
+        with mock.patch.dict(os.environ, {"HF_TOKEN": ""}):
+            result = self.call("deepgram", their_count=2)
+        self.assertEqual([(s["trim"], s["diarize"]) for s in self.sent],
+                         [(False, False), (False, True)])
+        self.assertEqual([s["speaker"] for s in result.segments],
+                         ["Bob", "Speaker 1", "Speaker 2"])
+
+    def test_short_group_call_on_gemini_uses_its_speakers(self):
+        """Trim both tracks and use Gemini's labels, with no token."""
+        with mock.patch.dict(os.environ, {"HF_TOKEN": ""}), \
+                mock.patch.object(hailiq, "audio_duration", return_value=600.0):
+            result = self.call("gemini", their_count=2)
+        self.assertEqual([(s["trim"], s["diarize"]) for s in self.sent],
+                         [(True, False), (True, True)])
+        self.assertEqual([s["speaker"] for s in result.segments],
+                         ["Bob", "Speaker 1", "Speaker 2"])
+
+    def test_long_group_call_on_gemini_runs_pyannote(self):
+        """Label the other side on this Mac when the call is past Gemini's limit."""
+        wav = self.dir / "them16k.wav"
+        wav.write_bytes(b"wav")
+        turns = [{"start": 1.5, "end": 3.5, "speaker": "SPEAKER_01"},
+                 {"start": 3.5, "end": 6.0, "speaker": "SPEAKER_00"}]
+        with mock.patch.dict(os.environ, {"HF_TOKEN": "hf"}), \
+                mock.patch.object(hailiq, "audio_duration", return_value=3600.0), \
+                mock.patch.object(pipeline, "prepare_audio", return_value=wav), \
+                mock.patch.object(pipeline, "diarize", return_value=turns) as diarize:
+            result = self.call("gemini", their_count=2)
+        diarize.assert_called_once_with(wav, 2)
+        self.assertFalse(self.sent[1]["diarize"])
+        self.assertEqual([s["speaker"] for s in result.segments],
+                         ["Bob", "Speaker 1", "Speaker 2"])
+
+    def test_long_group_call_on_gemini_without_a_token_sends_nothing(self):
+        """Explain the 15-minute limit before uploading either track."""
+        with mock.patch.dict(os.environ, {"HF_TOKEN": ""}), \
+                mock.patch.object(hailiq, "audio_duration", return_value=3600.0), \
+                self.assertRaisesRegex(pipeline.PipelineError, "up to 15 minutes.*HF_TOKEN"):
+            self.call("gemini", their_count=2)
+        self.assertEqual(self.sent, [])
 
     def test_pause_markers_still_merge_in(self):
         """Merge saved pause markers into a cloud call transcript."""

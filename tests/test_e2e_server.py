@@ -111,9 +111,9 @@ class StubAppTests(unittest.TestCase):
         self.assertIn("Couldn't read bad.m4a as audio", job["error"])
 
     def test_cloud_engines_are_offered(self):
-        """Offer all three engines using the fake gateway."""
+        """Offer every engine using the fake gateway."""
         self.assertEqual(self.client.get("/api/config").json()["engines"],
-                         ["local", "groq", "elevenlabs"])
+                         ["local", "groq", "gemini", "elevenlabs", "deepgram"])
 
     def test_cloud_file_records_the_engine_and_model(self):
         """Persist the cloud engine and fixture model for a file job."""

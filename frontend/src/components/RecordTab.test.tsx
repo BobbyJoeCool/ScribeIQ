@@ -250,6 +250,16 @@ describe("RecordTab with the cloud engines", () => {
     expect(screen.getByText("Speakers will be labeled Speaker 1, Speaker 2, …")).toBeTruthy();
   });
 
+  it("says what a group call needs on Gemini and Deepgram without HF_TOKEN", async () => {
+    routes();
+    renderWithProviders(<RecordTab settings={{ ...cloudSettings, hf_token: false }} />);
+    fireEvent.change(await screen.findByDisplayValue("1"), { target: { value: "3" } });
+    fireEvent.change(engine(), { target: { value: "gemini" } });
+    expect(screen.getByText("On a call over 15 minutes, more than 1 needs HF_TOKEN in .env (see README).")).toBeTruthy();
+    fireEvent.change(engine(), { target: { value: "deepgram" } });
+    expect(screen.getByText("Speakers will be labeled Speaker 1, Speaker 2, …")).toBeTruthy();
+  });
+
   it("uses the engine picked on the other tab", async () => {
     localStorage.setItem("scribeiq.engine", "elevenlabs");
     routes();

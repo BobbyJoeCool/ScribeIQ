@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, formatClock, type AppChoice, type Settings } from "../api";
 import { useLive } from "../live";
 import { useAction, useToast } from "../toasts";
-import EnginePicker, { OfferLocal, useEngine } from "./EnginePicker";
+import EnginePicker, { ALWAYS_PYANNOTE, OfferLocal, useEngine } from "./EnginePicker";
 import LevelMeter from "./LevelMeter";
 import Progress from "./Progress";
 import RecordControls from "./RecordControls";
@@ -152,7 +152,7 @@ export default function RecordTab({ settings }: { settings: Settings | null }) {
   const locked = live || state === "Processing";
   const callJob = job?.kind === "call" && job.status === "running" ? job : null;
   const cloudOffered = (settings?.engines.length ?? 1) > 1;
-  const needsToken = engine !== "elevenlabs"; // pyannote on this Mac: Local and Groq
+  const needsToken = ALWAYS_PYANNOTE.includes(engine);
   /**
    * Change the engine for the next attempt and dismiss the previous cloud error.
    *
@@ -219,7 +219,9 @@ export default function RecordTab({ settings }: { settings: Settings | null }) {
               <span className={`hint ${needsToken && settings && !settings.hf_token ? "warn" : ""}`}>
                 {needsToken && settings && !settings.hf_token
                   ? "More than 1 needs HF_TOKEN in .env (see README)."
-                  : "Speakers will be labeled Speaker 1, Speaker 2, …"}
+                  : engine === "gemini" && settings && !settings.hf_token
+                    ? "On a call over 15 minutes, more than 1 needs HF_TOKEN in .env (see README)."
+                    : "Speakers will be labeled Speaker 1, Speaker 2, …"}
               </span>
             )}
           </label>

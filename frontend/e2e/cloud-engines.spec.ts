@@ -8,7 +8,7 @@ import { expect, type Page, test } from "@playwright/test";
 import { openApp, openTab, pickFile, transcriptView } from "./helpers";
 
 // The E2E server has HailIQ "set up" with a fake client (tests/e2e_server.py), so the
-// Groq and ElevenLabs engines are offered, but nothing is sent anywhere: stubs answer.
+// cloud engines are offered, but nothing is sent anywhere: stubs answer.
 // A name containing "nocredits" fails like HailIQ's 402, and "offline" like HailIQ
 // being unreachable.
 
@@ -97,6 +97,35 @@ test("transcribe a file with ElevenLabs, which labels the speakers", async ({ pa
   await openTab(page, "History");
   const item = page.getByRole("list", { name: "Transcripts" }).getByRole("button", { name: /e2e-eleven-episode/ });
   await expect(item).toContainText("File · ElevenLabs");
+});
+
+test("transcribe a file with Gemini, then find it labeled in History", async ({ page }) => {
+  await openTab(page, "Transcribe a file");
+  await engine(page).selectOption("gemini");
+  await expect(shown(page, "Free; Google may use the audio to improve its products.")).toBeVisible();
+  await expect(whisperModel(page)).toHaveCount(0);
+
+  await pickFile(page, "e2e-gemini-episode.mp3");
+  await page.getByRole("button", { name: "Transcribe", exact: true }).click();
+  const view = transcriptView(page);
+  await expect(view.getByText("Welcome to e2e-gemini-episode.mp3, via Gemini.")).toBeVisible({ timeout: 15_000 });
+
+  await openTab(page, "History");
+  const item = page.getByRole("list", { name: "Transcripts" }).getByRole("button", { name: /e2e-gemini-episode/ });
+  await expect(item).toContainText("File · Gemini");
+});
+
+test("record a call and finish it with Deepgram", async ({ page }) => {
+  await engine(page).selectOption("deepgram");
+  await expect(shown(page, "Uses your Deepgram credit; the audio goes to Deepgram through HailIQ.")).toBeVisible();
+  await recordAndStop(page, "E2E deepgram call", "Bob");
+  await page.getByRole("button", { name: /Finish/ }).click();
+  await expect(page.getByText("Sending Bob to Deepgram...")).toBeVisible();
+  await expect(transcriptView(page).getByRole("heading", { name: "E2E deepgram call" })).toBeVisible({ timeout: 15_000 });
+
+  await openTab(page, "History");
+  const item = page.getByRole("list", { name: "Transcripts" }).getByRole("button", { name: /E2E deepgram call/ });
+  await expect(item).toContainText("Call · Deepgram");
 });
 
 test("out of ElevenLabs credits: Local is offered, and nothing reruns until asked", async ({ page }) => {
