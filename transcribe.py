@@ -7,7 +7,7 @@ Transcribe one audio file or URL:
 Transcribe a recorded call (the two tracks the recorder saves):
     python transcribe.py --me call_me.wav --them call_them.wav [--their-count 3]
 
-Add --engine groq or --engine elevenlabs to send the audio through HailIQ
+Add --engine groq, elevenlabs, deepgram or gemini to send the audio through HailIQ
 (HAILIQ_URL and HAILIQ_KEY in .env) instead of running Whisper on this Mac.
 
 Transcripts are written to Outputs/transcripts in this project (or SCRIBEIQ_HOME)
@@ -44,7 +44,7 @@ def main():
     parser.add_argument("--model", choices=list(pipeline.MODEL_REPOS), default="large-v3",
                         help="Whisper model for --engine local")
     parser.add_argument("--engine", choices=list(pipeline.ENGINES), default="local",
-                        help="local (this Mac), groq or elevenlabs (both through HailIQ)")
+                        help="local (this Mac), or a cloud engine through HailIQ")
     parser.add_argument("--out", help="Output name without extension")
     parser.add_argument("--out-dir", type=Path, default=config.TRANSCRIPTS_DIR)
     args = parser.parse_args()

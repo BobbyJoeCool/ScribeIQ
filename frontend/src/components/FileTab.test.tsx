@@ -221,10 +221,16 @@ describe("FileTab with the cloud engines", () => {
     expect(screen.getByLabelText("Whisper model")).toBeTruthy();
   });
 
-  it("offers Local, Groq and ElevenLabs, defaulting to Local", async () => {
+  it("offers every engine, defaulting to Local", async () => {
     const spy = routes();
     renderWithProviders(<FileTab settings={cloudSettings} />);
-    expect([...engine().options].map((o) => o.text)).toEqual(["Local", "Groq", "ElevenLabs"]);
+    expect([...engine().options].map((o) => o.text)).toEqual([
+      "Local",
+      "Groq",
+      "ElevenLabs",
+      "Deepgram",
+      "Gemini",
+    ]);
     expect(engine().value).toBe("local");
     expect(screen.getByText("Private: stays on this Mac.")).toBeTruthy();
     await start(spy);
@@ -250,6 +256,23 @@ describe("FileTab with the cloud engines", () => {
     expect(screen.getByText("ElevenLabs labels the speakers; no HF_TOKEN needed.")).toBeTruthy();
     await start(spy);
     expect(sentForm(spy).get("engine")).toBe("elevenlabs");
+  });
+
+  it("sends Deepgram, which labels speakers itself", async () => {
+    const spy = routes();
+    renderWithProviders(<FileTab settings={{ ...cloudSettings, hf_token: false }} />);
+    pick("deepgram");
+    expect(screen.getByText("Deepgram labels the speakers; no HF_TOKEN needed.")).toBeTruthy();
+    await start(spy);
+    expect(sentForm(spy).get("engine")).toBe("deepgram");
+  });
+
+  it("warns that Google may train on Gemini audio, and needs HF_TOKEN for speakers", () => {
+    routes();
+    renderWithProviders(<FileTab settings={{ ...cloudSettings, hf_token: false }} />);
+    pick("gemini");
+    expect(screen.getByText("Free, but Google may train on the audio.")).toBeTruthy();
+    expect(screen.getByText("Needs HF_TOKEN in .env (see README).")).toBeTruthy();
   });
 
   it("remembers the engine, and falls back to Local when it's no longer offered", () => {

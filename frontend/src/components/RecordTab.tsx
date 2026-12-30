@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, formatClock, type AppChoice, type Settings } from "../api";
 import { useLive } from "../live";
 import { useAction, useToast } from "../toasts";
-import EnginePicker, { OfferLocal, useEngine } from "./EnginePicker";
+import EnginePicker, { LABELS_SPEAKERS, OfferLocal, useEngine } from "./EnginePicker";
 import LevelMeter from "./LevelMeter";
 import Progress from "./Progress";
 import RecordControls from "./RecordControls";
@@ -152,7 +152,7 @@ export default function RecordTab({ settings }: { settings: Settings | null }) {
   const locked = live || state === "Processing";
   const callJob = job?.kind === "call" && job.status === "running" ? job : null;
   const cloudOffered = (settings?.engines.length ?? 1) > 1;
-  const needsToken = engine !== "elevenlabs"; // pyannote on this Mac: Local and Groq
+  const needsToken = !LABELS_SPEAKERS.includes(engine); // pyannote on this Mac
   /**
    * Change the engine for the next attempt and dismiss the previous cloud error.
    *

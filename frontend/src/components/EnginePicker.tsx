@@ -14,13 +14,20 @@ export const ENGINE_LABELS: Record<Engine, string> = {
   local: "Local",
   groq: "Groq",
   elevenlabs: "ElevenLabs",
+  deepgram: "Deepgram",
+  gemini: "Gemini",
 };
 
 const HINTS: Record<Engine, string> = {
   local: "Private: stays on this Mac.",
   groq: "Free; the audio goes to Groq through HailIQ.",
   elevenlabs: "Higher accuracy; uses this month's ElevenLabs credits.",
+  deepgram: "Uses your Deepgram credit; the audio goes to Deepgram through HailIQ.",
+  gemini: "Free, but Google may train on the audio.",
 };
+
+/** Engines that label speakers themselves. The rest use pyannote on this Mac (HF_TOKEN). */
+export const LABELS_SPEAKERS: readonly Engine[] = ["elevenlabs", "deepgram"];
 
 /**
  * Read the engine preference from browser storage.

@@ -4,6 +4,17 @@ All notable changes to ScribeIQ are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/); the version lives in
 `frontend/package.json` and `scribeiq/__init__.py`.
 
+## [Unreleased]
+
+### Added
+
+- **Deepgram and Gemini engines, through HailIQ.** Deepgram labels the speakers
+  itself and spends the account's Deepgram credit, so ScribeIQ's HailIQ key must
+  be allowed paid models. Gemini is free, but Google may train on the audio;
+  pyannote finds its speakers on this Mac, so labels work at any length. Files
+  over 30 minutes go to Gemini in parts.
+- An engine HailIQ has no alias for says so and offers **Use Local instead**.
+
 ## [1.2.0] - 2026-12-16
 
 ### Added

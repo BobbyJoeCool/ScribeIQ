@@ -49,7 +49,8 @@ MY_NAME = os.environ.get("SCRIBEIQ_MY_NAME", "Me")
 # transcribed in that language. "auto" restores guessing.
 LANGUAGE = os.environ.get("SCRIBEIQ_LANGUAGE", "en").strip().lower()
 
-# Optional cloud engines (Groq, ElevenLabs) through HailIQ, my self-hosted AI gateway.
+# Optional cloud engines (Groq, ElevenLabs, Deepgram, Gemini) through HailIQ, my
+# self-hosted AI gateway.
 # With no key, ScribeIQ only offers Local. See hailiq.py.
 HAILIQ_URL = os.environ.get("HAILIQ_URL", "").strip() or "http://voyager:8080/v1"
 HAILIQ_KEY = os.environ.get("HAILIQ_KEY", "").strip()

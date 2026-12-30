@@ -1,6 +1,6 @@
 # ScribeIQ
 
-Record a call from Zoom, a browser, or any other app and get a speaker-labeled transcript, on your Mac. Recording and transcription run locally on Apple Silicon, and by default audio is never uploaded: the only network use is downloading the models the first time. When you'd rather have speed or accuracy, you can choose to send a recording or a file to Groq or [ElevenLabs](https://elevenlabs.io/speech-to-text) instead, through a self-hosted [HailIQ](https://github.com/BobbyJoeCool/HailIQ) gateway (optional).
+Record a call from Zoom, a browser, or any other app and get a speaker-labeled transcript, on your Mac. Recording and transcription run locally on Apple Silicon, and by default audio is never uploaded: the only network use is downloading the models the first time. When you'd rather have speed or accuracy, you can choose to send a recording or a file to Groq, [ElevenLabs](https://elevenlabs.io/speech-to-text), Deepgram or Gemini instead, through a self-hosted [HailIQ](https://github.com/BobbyJoeCool/HailIQ) gateway (optional).
 
 ![Recording a call: live timer and level meters for your mic and the other side](docs/screenshots/recording.png)
 
@@ -23,7 +23,7 @@ Okay, back. So for the timeline...
 
 | | |
 |---|---|
-| **Implemented** | Two-track call recording (mic + one app or all system audio) through a Swift ScreenCaptureKit helper; pause and resume with markers; on-device MLX Whisper transcription after recording; pyannote speaker labels on group calls; click-to-rename speakers; History; transcription of existing audio files or links; optional Groq and ElevenLabs engines for calls and files, through HailIQ; `.json`, `.txt` and `.md` output. |
+| **Implemented** | Two-track call recording (mic + one app or all system audio) through a Swift ScreenCaptureKit helper; pause and resume with markers; on-device MLX Whisper transcription after recording; pyannote speaker labels on group calls; click-to-rename speakers; History; transcription of existing audio files or links; optional Groq, ElevenLabs, Deepgram and Gemini engines for calls and files, through HailIQ; `.json`, `.txt` and `.md` output. |
 | **Tested** | Python unit and API tests (`python -m unittest discover tests`) for the `scribeiq` package, the command line and every endpoint; Vitest + Testing Library tests for every front-end component (`cd frontend && npm test`); Playwright end-to-end tests for every screen and flow (`cd frontend && npm run test:e2e`). All of them use a fake recorder and stubbed transcription. Recording itself is checked by hand on macOS. |
 | **Planned** | Nothing scheduled; v1.2.0 is stable. Known limits are listed under [Limitations](#limitations). |
 
@@ -55,7 +55,7 @@ flowchart LR
 - **Speakers:** [pyannote.audio](https://github.com/pyannote/pyannote-audio) splits the other side into Speaker 1, Speaker 2, … for group calls. Click a name in the transcript to rename that speaker everywhere.
 - **Storage:** each transcript is saved as `.json` (the source of truth) plus `.txt` and `.md` copies regenerated from it, so renames and the History list work on transcripts from earlier sessions too.
 
-It also transcribes ordinary audio files or links, with optional speaker labels. Calls and files can go to a cloud engine instead, Groq or ElevenLabs, through HailIQ (`scribeiq/hailiq.py`, see [Cloud engines](#cloud-engines-through-hailiq-optional)). A cloud transcript comes back as the same segments the local engine produces, so merging, saving, renaming and History work the same.
+It also transcribes ordinary audio files or links, with optional speaker labels. Calls and files can go to a cloud engine instead (Groq, ElevenLabs, Deepgram or Gemini) through HailIQ (`scribeiq/hailiq.py`, see [Cloud engines](#cloud-engines-through-hailiq-optional)). A cloud transcript comes back as the same segments the local engine produces, so merging, saving, renaming and History work the same.
 
 ## Screenshots
 
@@ -71,7 +71,7 @@ It also transcribes ordinary audio files or links, with optional speaker labels.
 
 ![The History tab with a call transcript open](docs/screenshots/history.png)
 
-**Transcribe a file.** Drop in an audio file or paste a link, with optional speaker labels. Transcribe it on-device, or pick Groq or ElevenLabs when HailIQ is set up.
+**Transcribe a file.** Drop in an audio file or paste a link, with optional speaker labels. Transcribe it on-device, or pick a cloud engine when HailIQ is set up.
 
 ![The Transcribe a file tab with the engine picker and a finished two-speaker transcript](docs/screenshots/file-tab.png)
 
@@ -87,7 +87,7 @@ It also transcribes ordinary audio files or links, with optional speaker labels.
 - One-on-one calls need no account or token at all
 - Transcripts saved as plain text and Markdown (plus JSON), never overwriting earlier ones
 - File and URL transcription, from the UI or the command line
-- Optional cloud engines through HailIQ, for calls and files: Groq (free, fast) or ElevenLabs (most accurate), with **Use Local instead** when one fails
+- Optional cloud engines through HailIQ, for calls and files: Groq (free, fast), ElevenLabs (most accurate), Deepgram or Gemini, with **Use Local instead** when one fails
 
 ## Requirements
 
@@ -123,7 +123,7 @@ The built interface (`frontend/dist`) isn't committed: it's generated output, an
 
 Everything above runs on this Mac. For speed or accuracy, ScribeIQ can also send a recording or a file to a cloud engine, through [HailIQ](https://github.com/BobbyJoeCool/HailIQ), a self-hosted AI gateway. HailIQ holds the provider keys, applies its own key rules, and checks credits, so ScribeIQ only needs HailIQ's address and a key:
 
-1. On the HailIQ server, create a key for ScribeIQ. Mode `free` and privacy `open` cover both cloud engines; no paid use is needed.
+1. On the HailIQ server, create a key for ScribeIQ. Mode `free` and privacy `open` cover Groq, ElevenLabs and Gemini. Deepgram also needs paid models allowed on the key, because HailIQ counts it as paid even while Deepgram's free credit lasts; give the key a monthly budget. HailIQ's `models.yaml` needs the transcription aliases `whisper`, `scribe`, `nova` and `gemini-transcribe`.
 2. Put it in `.env` as `HAILIQ_KEY=...`, plus `HAILIQ_URL=...` if HailIQ isn't at `http://voyager:8080/v1`, and restart ScribeIQ.
 
 An **Engine** picker then appears on both tabs:
@@ -133,8 +133,10 @@ An **Engine** picker then appears on both tabs:
 | **Local** (default) | Nowhere: stays on this Mac | pyannote, on this Mac | Anything private |
 | **Groq** | Groq's hosted Whisper, through HailIQ (free tier) | pyannote, on this Mac (needs `HF_TOKEN`) | Speed |
 | **ElevenLabs** | ElevenLabs Scribe, through HailIQ | ElevenLabs labels them (no `HF_TOKEN`) | Accuracy; uses the month's ElevenLabs credits |
+| **Deepgram** | Deepgram Nova, through HailIQ (counts as paid) | Deepgram labels them (no `HF_TOKEN`) | Group calls without a `HF_TOKEN`, once ElevenLabs credits run out |
+| **Gemini** | Google's Gemini Transcribe, through HailIQ (free tier) | pyannote, on this Mac (needs `HF_TOKEN`) | Another free option; Google may train on the audio |
 
-ScribeIQ compresses the audio (mono Opus, 24 kbps) before sending it. HailIQ takes 25 MB per upload, about 2 h 15 min of audio: a longer file goes to Groq in parts that are stitched back together, while ElevenLabs refuses it (its speaker numbers would restart in every part), so use Local or Groq for those. On a call sent to Groq, long silences on each track are cut out first, because Whisper invents text in silence, and the timestamps are mapped back afterwards.
+ScribeIQ compresses the audio (mono Opus, 24 kbps) before sending it. HailIQ takes 25 MB per upload, about 2 h 15 min of audio: a longer file goes to Groq or Gemini in parts that are stitched back together (Gemini's are 30 minutes at most), while ElevenLabs and Deepgram refuse it (their speaker numbers would restart in every part). On a call sent to Groq or Gemini, long silences on each track are cut out first, because Whisper invents text in silence, and the timestamps are mapped back afterwards.
 
 If a cloud engine fails in a way Local can fix (HailIQ unreachable, out of ElevenLabs credits, the provider down), ScribeIQ says why and offers **Use Local instead**. Nothing reruns on its own. ElevenLabs' free plan is for non-commercial use only, and its terms let it train on uploads unless the account opts out. A cloud engine sends the audio off your Mac, so check that you're allowed to upload it (for example, work recordings).
 
@@ -161,12 +163,12 @@ python app.py --browser    # or use your default browser instead
 
 Closing the window while recording or transcribing asks first. A recording in progress is saved before ScribeIQ quits.
 
-**Transcribe a file:** drop an audio file on the **Transcribe a file** tab, or paste a direct link to one. If HailIQ is set up, pick **Local**, **Groq** or **ElevenLabs** under **Engine**; the choice is remembered for both tabs. Or use the command line:
+**Transcribe a file:** drop an audio file on the **Transcribe a file** tab, or paste a direct link to one. If HailIQ is set up, pick one under **Engine**; the choice is remembered for both tabs. Or use the command line:
 
 ```bash
 python transcribe.py interview.m4a --speakers 2
 python transcribe.py --me call_me.wav --them call_them.wav --their-count 3
-python transcribe.py interview.m4a --engine groq    # or --engine elevenlabs, through HailIQ
+python transcribe.py interview.m4a --engine groq    # or elevenlabs, deepgram, gemini, through HailIQ
 ```
 
 **History** lists every transcript, newest first, including ones made from the command line. Delete moves a transcript's files to the macOS Trash.
@@ -225,7 +227,7 @@ Styling uses plain CSS Modules: Vite supports them out of the box, so there's no
 
 - macOS only, and it relies on ScreenCaptureKit's microphone capture (macOS 15+).
 - Transcription runs after the call, not live.
-- The cloud engines need a running HailIQ. ElevenLabs takes files up to about 2 h 15 min, and its free plan allows non-commercial use only.
+- The cloud engines need a running HailIQ. ElevenLabs and Deepgram take files up to about 2 h 15 min, and ElevenLabs' free plan allows non-commercial use only.
 - Speaker labels on the other side can slip during fast back-and-forth or overlapping speech. Your own lines stay correctly labeled as long as you wear headphones.
 
 ## Recording consent

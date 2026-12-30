@@ -476,6 +476,15 @@ class CloudSourceTests(unittest.TestCase):
         self.assertEqual([s["speaker"] for s in result.segments], ["Speaker 1", "Speaker 2"])
         self.assertEqual(result.model, "groq-model")
 
+    def test_who_labels_the_speakers(self):
+        """Ask Deepgram for labels without a token, and require one for Gemini."""
+        with mock.patch.dict(os.environ, {"HF_TOKEN": ""}):
+            self.run_source(engine="deepgram")
+            self.assertTrue(self.sent[0][3])
+            with self.assertRaisesRegex(pipeline.PipelineError, "HF_TOKEN"):
+                self.run_source(engine="gemini")
+        self.assertEqual(len(self.sent), 1)
+
     def test_groq_with_speakers_needs_the_hf_token_before_uploading(self):
         """Validate the token before uploading a Groq file with speaker identification."""
         with mock.patch.dict(os.environ, {"HF_TOKEN": ""}):

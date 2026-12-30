@@ -144,6 +144,23 @@ class ClientTests(unittest.TestCase):
         self.assertNotIn("num_speakers", http.posts[0]["data"])
         self.assertNotIn("diarize", http.posts[1]["data"])
 
+    def test_deepgram_upload_is_paid_and_sends_no_speaker_count(self):
+        """Ask for the paid route and speaker labels, without the count Deepgram lacks."""
+        http = FakeHttp()
+        self.client(http).transcribe(self.audio, "deepgram", diarize=True, num_speakers=3)
+        self.assertEqual(http.posts[0]["data"],
+                         {"model": "nova", "response_format": "verbose_json",
+                          "timestamp_granularities[]": ["segment"], "language": "en",
+                          "mode": "paid", "diarize": "true"})
+
+    def test_gemini_upload_never_asks_for_speakers(self):
+        """Leave speakers to pyannote, and the mode to the key."""
+        http = FakeHttp()
+        self.client(http).transcribe(self.audio, "gemini", diarize=True, num_speakers=3)
+        self.assertEqual(http.posts[0]["data"],
+                         {"model": "gemini-transcribe", "response_format": "verbose_json",
+                          "timestamp_granularities[]": ["segment"], "language": "en"})
+
     def test_auto_language_is_left_to_the_model(self):
         """Omit a language override when detection is automatic."""
         http = FakeHttp()
@@ -207,6 +224,13 @@ class HttpErrorTests(unittest.TestCase):
         e = self.error(403, "Key 'scribeiq' may not use paid models.")
         self.assertEqual(str(e), "HailIQ won't let ScribeIQ use ElevenLabs. HailIQ said: "
                                  "Key 'scribeiq' may not use paid models.")
+        self.assertTrue(e.offer_local)
+
+    def test_alias_missing_from_hailiq(self):
+        """Say the engine isn't set up when HailIQ has no such alias, and offer Local."""
+        e = hailiq.http_error(FakeResponse(400, {"error": {
+            "message": "Unknown model 'nova'.", "code": "model_not_found"}}), "Deepgram")
+        self.assertIn("HailIQ isn't set up for Deepgram yet", str(e))
         self.assertTrue(e.offer_local)
 
     def test_too_large(self):
@@ -467,6 +491,25 @@ class TranscribeAudioTests(unittest.TestCase):
         self.assertEqual(starts, sorted(starts))  # each part offset onto the file's clock
         self.assertAlmostEqual(starts[-1], 0.5 + 12 * (count - 1) / count, delta=0.2)
 
+    def test_gemini_splits_a_long_recording(self):
+        """Keep every Gemini part within its length limit, on the file's own clock."""
+        audio = make_audio(self.dir / "a.wav", [(12, True)])
+        client = FakeClient()
+        with mock.patch.dict(hailiq.MAX_PART_SECONDS, {"gemini": 5.0}):
+            reply = hailiq.transcribe_audio(client, audio, "gemini")
+        self.assertEqual(len(client.uploads), 3)
+        for got, want in zip(reply.segments, (0.5, 4.5, 8.5), strict=True):
+            self.assertAlmostEqual(got["start"], want, delta=0.1)
+
+    def test_deepgram_is_never_split(self):
+        """Refuse an oversized Deepgram file, since speaker numbers restart in each part."""
+        audio = make_audio(self.dir / "a.wav", [(12, True)])
+        client = FakeClient()
+        with mock.patch.object(hailiq, "MAX_UPLOAD", 20_000), \
+                self.assertRaisesRegex(hailiq.HailIQError, "too long to send to Deepgram"):
+            hailiq.transcribe_audio(client, audio, "deepgram", diarize=True)
+        self.assertEqual(client.uploads, [])
+
     def test_an_oversized_part_is_cut_again(self):
         """Split an encoded part again when average bitrate sizing is insufficient."""
         # 2 s of silence then 10 s of noise: the even split by the file's average leaves
@@ -496,7 +539,7 @@ class TranscribeAudioTests(unittest.TestCase):
         with mock.patch.object(hailiq, "MAX_UPLOAD", 20_000), \
                 self.assertRaises(hailiq.HailIQError) as caught:
             hailiq.transcribe_audio(client, audio, "elevenlabs")
-        self.assertIn("Use Local or Groq instead", str(caught.exception))
+        self.assertIn("Use Local, Groq or Gemini instead", str(caught.exception))
         self.assertEqual((caught.exception.status, caught.exception.offer_local), (413, True))
         self.assertEqual(client.uploads, [])
 
@@ -624,6 +667,19 @@ class CloudCallTests(unittest.TestCase):
         result = self.call("elevenlabs")
         self.assertFalse(self.sent[1]["diarize"])
         self.assertEqual(result.segments[-1]["speaker"], "Them")
+
+    def test_group_call_on_deepgram_and_gemini(self):
+        """Take Deepgram's own labels; send Gemini trimmed tracks and use pyannote."""
+        with mock.patch.dict(os.environ, {"HF_TOKEN": ""}):
+            self.call("deepgram", their_count=2)
+            self.assertEqual([(s["trim"], s["diarize"]) for s in self.sent],
+                             [(False, False), (False, True)])
+            with self.assertRaisesRegex(pipeline.PipelineError, "HF_TOKEN"):
+                self.call("gemini", their_count=2)
+        self.sent.clear()
+        self.call("gemini")
+        self.assertEqual([(s["trim"], s["diarize"]) for s in self.sent],
+                         [(True, False), (True, False)])
 
     def test_pause_markers_still_merge_in(self):
         """Merge saved pause markers into a cloud call transcript."""

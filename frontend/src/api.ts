@@ -50,7 +50,7 @@ export interface Segment {
 }
 
 /** Engine IDs accepted by the transcription API. */
-export type Engine = "local" | "groq" | "elevenlabs";
+export type Engine = "local" | "groq" | "elevenlabs" | "deepgram" | "gemini";
 
 /** Structured transcript or read-only legacy text returned by the store. */
 export interface Transcript {
@@ -94,7 +94,7 @@ export interface Settings {
   my_name: string;
   hf_token: boolean;
   default_session_name: string;
-  engines: Engine[]; // "local", plus "groq" and "elevenlabs" when HailIQ is set up
+  engines: Engine[]; // "local", plus the cloud engines when HailIQ is set up
   legacy_elevenlabs_key: boolean; // .env still has ELEVENLABS_API_KEY, which is unused now
 }
 

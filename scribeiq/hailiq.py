@@ -1,20 +1,25 @@
 """Cloud transcription through HailIQ, my self-hosted AI gateway.
 
-Two cloud engines, each a HailIQ transcription alias, so the user's pick decides exactly
+Four cloud engines, each a HailIQ transcription alias, so the user's pick decides exactly
 where the audio goes:
 
 - "groq": Groq's hosted Whisper (alias `whisper`), free tier. Speakers come from pyannote
   on this Mac, as with Local.
 - "elevenlabs": ElevenLabs Scribe (alias `scribe`). ElevenLabs labels the speakers, and
   HailIQ checks the month's ElevenLabs credits before every upload.
+- "deepgram": Deepgram Nova (alias `nova`). Deepgram labels the speakers. HailIQ counts it as
+  paid, so ScribeIQ's key must be allowed paid models.
+- "gemini": Google's Gemini Transcribe (alias `gemini-transcribe`), free tier. Speakers come
+  from pyannote on this Mac, because Gemini only labels them on recordings up to 15 minutes.
 
 ScribeIQ holds only HAILIQ_URL and HAILIQ_KEY (see .env.example); provider keys live on
 HailIQ. Audio is compressed to mono 16 kHz Opus first. HailIQ takes 25 MB per upload, about
 2 h 15 min at 24 kbps: a longer Groq file is split into parts and the timestamps stitched
-back together; ElevenLabs is never split, because its speaker numbers restart in every part.
+back together, and so is a Gemini file over 30 minutes. ElevenLabs and Deepgram are never
+split, because their speaker numbers restart in every part.
 
-For a call track sent to Groq, long silences are cut out first and the timestamps mapped
-back, since Whisper invents text in silence and Groq can't be told to skip it.
+For a call track sent to Groq or Gemini, long silences are cut out first and the timestamps
+mapped back: Whisper invents text in silence, and Gemini can skip speech after a long one.
 """
 
 import math
@@ -28,10 +33,16 @@ from pathlib import Path
 import requests
 
 from . import config
-from .pipeline import PipelineError, audio_duration, ffmpeg_reason
+from .pipeline import LABELS_SPEAKERS, PipelineError, audio_duration, ffmpeg_reason
 
-ALIASES = {"groq": "whisper", "elevenlabs": "scribe"}  # engine -> HailIQ transcription alias
-NAMES = {"groq": "Groq", "elevenlabs": "ElevenLabs"}
+# engine -> HailIQ transcription alias
+ALIASES = {"groq": "whisper", "elevenlabs": "scribe", "deepgram": "nova",
+           "gemini": "gemini-transcribe"}
+NAMES = {"groq": "Groq", "elevenlabs": "ElevenLabs", "deepgram": "Deepgram",
+         "gemini": "Gemini"}
+# Longest part sent, in seconds. HailIQ takes up to an hour for Gemini; shorter parts leave
+# room for Gemini sometimes ending a long transcript early.
+MAX_PART_SECONDS = {"gemini": 30 * 60.0}
 MAX_UPLOAD = 24_000_000  # HailIQ takes 25 MB; leave room for the form around the file
 OPUS_BITRATE = "24k"
 UPLOAD_TIMEOUT = (15, 1900)  # (connect, read): HailIQ gives one transcription 30 minutes
@@ -96,7 +107,7 @@ class Client:
         Args:
             audio: Path to the compressed Opus file.
             engine: Cloud engine ID.
-            diarize: Whether to request speaker labeling from ElevenLabs.
+            diarize: Whether to request speaker labels, from an engine that has them.
             num_speakers: Optional expected speaker count for ElevenLabs.
 
         Returns:
@@ -113,9 +124,11 @@ class Client:
         language = (self.language or config.LANGUAGE or "auto").lower()
         if language != "auto":
             data["language"] = language
-        if engine == "elevenlabs" and diarize:
+        if engine == "deepgram":
+            data["mode"] = "paid"  # its only route is paid, whatever the key's default mode
+        if engine in LABELS_SPEAKERS and diarize:
             data["diarize"] = "true"
-            if num_speakers:
+            if num_speakers and engine == "elevenlabs":  # Deepgram takes no count
                 data["num_speakers"] = str(max(1, min(32, int(num_speakers))))
         name = NAMES[engine]
         try:
@@ -149,11 +162,12 @@ def http_error(resp, name: str) -> HailIQError:
     Returns:
         An error with the HTTP status and any eligibility for a Local retry.
     """
-    message = ""
+    message = reason = ""
     try:
         error = resp.json().get("error")
         if isinstance(error, dict):
             message = str(error.get("message") or "")
+            reason = error.get("code")
     except (ValueError, AttributeError):
         pass
     code = resp.status_code
@@ -166,6 +180,9 @@ def http_error(resp, name: str) -> HailIQError:
                            status=code, offer_local=True)
     if code == 403:
         return HailIQError(f"HailIQ won't let ScribeIQ use {name}.{said}", status=code,
+                           offer_local=True)
+    if reason == "model_not_found" and code == 400:  # the alias isn't in HailIQ's models.yaml
+        return HailIQError(f"HailIQ isn't set up for {name} yet.{said}", status=code,
                            offer_local=True)
     if code == 413:
         return HailIQError(f"The audio is too large for HailIQ.{said}", status=code,
@@ -391,14 +408,14 @@ def transcribe_audio(client: Client, source: Path, engine: str, *, diarize: bool
                      num_speakers: int | None = None, trim_silence: bool = False,
                      progress=None, step: tuple = (0.2, 0.9)) -> Reply:
     """Compress audio, optionally trim silence, and upload it through HailIQ. Oversized
-    Groq audio is sent in parts. ElevenLabs audio must fit one upload to keep speaker
-    labels consistent. Temporary files are removed on exit.
+    Groq and Gemini audio is sent in parts. ElevenLabs and Deepgram audio must fit one
+    upload to keep speaker labels consistent. Temporary files are removed on exit.
 
     Args:
         client: Configured gateway client.
         source: Audio file to process.
         engine: Cloud engine ID.
-        diarize: Whether to request ElevenLabs speaker labels.
+        diarize: Whether to request the provider's own speaker labels.
         num_speakers: Optional speaker count for ElevenLabs.
         trim_silence: Whether to cut long silences before upload.
         progress: Optional callback receiving completion fraction and status text.
@@ -427,14 +444,15 @@ def transcribe_audio(client: Client, source: Path, engine: str, *, diarize: bool
                 return Reply([], None)  # nothing but silence: nothing to send
         audio = encode(source, work / "audio.ogg", keep=regions)
         size = audio.stat().st_size
-        if size <= MAX_UPLOAD:
+        longest = MAX_PART_SECONDS.get(engine, math.inf)
+        if size <= MAX_UPLOAD and audio_duration(audio) <= longest:
             parts = [(audio, 0.0)]
-        elif engine == "elevenlabs":
+        elif engine in LABELS_SPEAKERS:
             raise HailIQError(
                 f"This audio is too long to send to {name} in one piece (over about 2 h 15 "
-                "min). Use Local or Groq instead.", status=413, offer_local=True)
+                "min). Use Local, Groq or Gemini instead.", status=413, offer_local=True)
         else:
-            parts = split(audio, work, size)
+            parts = split(audio, work, size, longest)
         segments, model = [], None
         lo, hi = step
         for i, (part, offset) in enumerate(parts):
@@ -444,7 +462,7 @@ def transcribe_audio(client: Client, source: Path, engine: str, *, diarize: bool
             reply = client.transcribe(part, engine, diarize=diarize, num_speakers=num_speakers)
             model = reply.get("model") or model
             segments += reply_segments(reply, offset=offset,
-                                       speakers=engine == "elevenlabs" and diarize)
+                                       speakers=engine in LABELS_SPEAKERS and diarize)
         if regions:
             # Part offsets already refer to the trimmed file. Restore original time last.
             segments = [{**s, "start": to_original(s["start"], regions),
@@ -454,7 +472,7 @@ def transcribe_audio(client: Client, source: Path, engine: str, *, diarize: bool
         shutil.rmtree(work, ignore_errors=True)
 
 
-def split(audio: Path, work: Path, size: int) -> list:
+def split(audio: Path, work: Path, size: int, longest: float = math.inf) -> list:
     """Cut a compressed file into parts that each fit one upload. Returns [(path, offset)].
     Parts are sized from the file's average bitrate, then each is checked: one still too
     big (the bitrate varies along the file) is cut in half again.
@@ -463,6 +481,7 @@ def split(audio: Path, work: Path, size: int) -> list:
         audio: Compressed source audio to split.
         work: Working directory for the newly encoded parts.
         size: Size of the compressed file in bytes.
+        longest: Longest a part may be, in seconds.
 
     Returns:
         A list of (path, offset) pairs ordered by playback time.
@@ -473,7 +492,8 @@ def split(audio: Path, work: Path, size: int) -> list:
         OSError: A part file could not be accessed.
     """
     duration = audio_duration(audio)
-    count = math.ceil(size * 1.1 / MAX_UPLOAD)  # 10% margin: bitrate varies along the file
+    count = max(math.ceil(size * 1.1 / MAX_UPLOAD),  # 10% margin: bitrate varies along the file
+                math.ceil(duration / longest))
     length = duration / count
     parts = []
     for i in range(count):
