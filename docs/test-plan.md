@@ -111,7 +111,7 @@ Fixed with Bob's go-ahead, in a separate PR (#3) released as v1.0.2. This work i
 
 ## Cloud engines through HailIQ (#11)
 
-The ElevenLabs engine of #7 now goes through HailIQ, alongside Groq, so the #7 section this replaces no longer applies. Automated tests never reach HailIQ, Groq or ElevenLabs:
+The ElevenLabs engine of #7 now goes through HailIQ, alongside Groq, so the #7 section this replaces no longer applies. Deepgram and Gemini joined later. Automated tests never reach HailIQ or a provider:
 
 - `tests/test_hailiq.py`: the HTTP client against a fake `requests` (form fields per engine, the Bearer key, every HailIQ error and which ones offer Local), silence detection and trimming, mapping trimmed timestamps back, reply parsing, and the cloud call path (track labels, pyannote for Groq group calls, ElevenLabs speakers, pause markers). The compress, trim and split tests run real ffmpeg on generated tones and skip when ffmpeg is missing.
 - `tests/test_pipeline.py`, `test_api.py`, `test_cli.py`, `test_config.py`, `test_transcripts.py`: engine routing, the `HF_TOKEN` rules per engine, `/api/config`'s `engines`, the 400 when HailIQ isn't set up, `offer_local` on failed jobs, and the saved `engine` and `model`.
@@ -120,11 +120,13 @@ The ElevenLabs engine of #7 now goes through HailIQ, alongside Groq, so the #7 s
 
 ### Manual check with the real HailIQ (Bob)
 
-Needs the `scribeiq` key on Voyager (mode `free`, privacy `open`, no paid use) in `.env` as `HAILIQ_KEY`, and HailIQ with `transcription_timeout_seconds: 1800`. ElevenLabs steps use real credits.
+Needs the `scribeiq` key on Voyager (mode `free`, privacy `open`, paid use allowed only for Deepgram) in `.env` as `HAILIQ_KEY`, and HailIQ with `transcription_timeout_seconds: 1800`. ElevenLabs steps use real credits.
 
-1. Run `python app.py`. Both tabs show **Engine** with Local, Groq and ElevenLabs.
+1. Run `python app.py`. Both tabs show **Engine** with Local, Groq, ElevenLabs, Deepgram and Gemini.
 2. Transcribe a short two-speaker clip with Groq, then with ElevenLabs. Speakers are labeled, renaming works, and History shows "Groq" and "ElevenLabs".
 3. Record a short 1:1 call with a long silent stretch and finish it with Groq. No invented lines appear in the silence, and the timestamps after it match the recording.
-4. Transcribe a file over about 2 h 15 min with Groq: progress shows "part 1 of N", and the timestamps carry on across parts. The same file with ElevenLabs is refused with "Use Local or Groq instead".
+4. Transcribe a file over about 2 h 15 min with Groq: progress shows "part 1 of N", and the timestamps carry on across parts. The same file with ElevenLabs is refused with "Use Local, Groq or Gemini instead".
 5. Stop HailIQ (or turn off Tailscale) and transcribe with Groq: the error names HailIQ and offers **Use Local instead**.
-6. Run one WFM episode: `python3 DevNotes/WFM/transcribe_all.py --episodes <n> --engine groq` (move any existing `WFM-EP<n>.txt` aside first), and check `/process` reads it unchanged.
+6. Transcribe the clip from step 2 with Deepgram and with Gemini. Speakers are labeled in both, and HailIQ's usage page shows `deepgram/nova-3` and `gemini/gemini-transcribe-1`.
+7. Transcribe a file over 30 minutes with Gemini: progress shows "part 1 of N", and nothing is missing at the end of a part.
+8. Run one WFM episode: `python3 DevNotes/WFM/transcribe_all.py --episodes <n> --engine groq` (move any existing `WFM-EP<n>.txt` aside first), and check `/process` reads it unchanged.

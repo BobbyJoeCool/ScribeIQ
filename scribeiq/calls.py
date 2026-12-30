@@ -210,13 +210,13 @@ def transcribe_call(me_wav: Path, them_wav: Path, *, my_name: str, their_count: 
 def transcribe_call_in_cloud(me_wav: Path, them_wav: Path, engine: str, *, my_name: str,
                              their_count: int, session_path: Path | None = None,
                              progress=None, client=None) -> "pipeline.Result":
-    """Send both tracks through HailIQ. Groq trims silence before transcription and uses
-    local pyannote for group calls. ElevenLabs supplies its own speaker labels.
+    """Send both tracks through HailIQ. Groq and Gemini get silence trimmed first and use
+    local pyannote for group calls. ElevenLabs and Deepgram supply their own speaker labels.
 
     Args:
         me_wav: Microphone track path.
         them_wav: Other side's track path.
-        engine: Cloud engine ID, groq or elevenlabs.
+        engine: Cloud engine ID, from pipeline.CLOUD_ENGINES.
         my_name: Display name for the microphone speaker.
         their_count: Expected voices on the other side. One skips speaker identification.
         session_path: Optional session metadata for pause notes.
@@ -239,20 +239,20 @@ def transcribe_call_in_cloud(me_wav: Path, them_wav: Path, engine: str, *, my_na
     if client is None:
         raise pipeline.PipelineError(hailiq.NOT_SET_UP)
     group = their_count > 1
-    if group and engine == "groq":
+    local_speakers = engine not in pipeline.LABELS_SPEAKERS
+    if group and local_speakers:
         pipeline.require_hf_token()  # fail before the upload, not after
-    groq = engine == "groq"
 
     progress(0.05, f"Sending {my_name} to {hailiq.NAMES[engine]}...")
-    mine = hailiq.transcribe_audio(client, Path(me_wav), engine, trim_silence=groq,
+    mine = hailiq.transcribe_audio(client, Path(me_wav), engine, trim_silence=local_speakers,
                                    progress=progress, step=(0.05, 0.40))
     progress(0.45, "Sending the other side...")
-    theirs = hailiq.transcribe_audio(client, Path(them_wav), engine, trim_silence=groq,
-                                     diarize=group and not groq, num_speakers=their_count,
+    theirs = hailiq.transcribe_audio(client, Path(them_wav), engine, trim_silence=local_speakers,
+                                     diarize=group and not local_speakers, num_speakers=their_count,
                                      progress=progress, step=(0.45, 0.80))
     if not group:
         their_segments = label_their_segments(theirs.segments, None)
-    elif groq:
+    elif local_speakers:
         # Diarize the original remote track so the turns line up with restored timestamps.
         progress(0.80, "Identifying speakers...")
         wav = pipeline.prepare_audio(str(them_wav))

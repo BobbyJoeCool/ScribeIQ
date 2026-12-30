@@ -825,7 +825,7 @@ def create_app(*, recorder_bin: Path | None = None, recordings_dir: Path | None 
         engine, client = engine_client(body.engine)
         if engine == "local":
             check_model(body.model)
-        if body.their_count > 1 and engine != "elevenlabs":
+        if body.their_count > 1 and engine not in pipeline.LABELS_SPEAKERS:
             pipeline.require_hf_token()  # say so now, before the state changes
         job = studio.finish(body.my_name, body.their_count, body.model, call_runner,
                             engine=engine, client=client)
@@ -869,8 +869,8 @@ def create_app(*, recorder_bin: Path | None = None, recordings_dir: Path | None 
             raise HTTPException(400, "Upload an audio file or paste an audio URL first.")
         if url and not pipeline.is_url(url):
             raise HTTPException(400, "The URL must start with http:// or https://.")
-        if identify_speakers and engine != "elevenlabs":
-            pipeline.require_hf_token()  # pyannote on this Mac: Local and Groq
+        if identify_speakers and engine not in pipeline.LABELS_SPEAKERS:
+            pipeline.require_hf_token()  # pyannote on this Mac
         if num_speakers is not None and num_speakers < 1:
             num_speakers = None
 

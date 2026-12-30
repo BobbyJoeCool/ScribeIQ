@@ -65,7 +65,7 @@ class TranscriptStore:
             "labeled": labeled,          # segments carry speaker names
             "duration": round(duration, 2),
             "source": source,
-            "engine": engine,            # "local", "groq" or "elevenlabs"
+            "engine": engine,            # one of pipeline.ENGINES
             "model": model,              # Whisper model, or the HailIQ model that answered
             "segments": segments,
         }

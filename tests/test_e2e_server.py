@@ -111,14 +111,16 @@ class StubAppTests(unittest.TestCase):
         self.assertIn("Couldn't read bad.m4a as audio", job["error"])
 
     def test_cloud_engines_are_offered(self):
-        """Offer all three engines using the fake gateway."""
+        """Offer every engine using the fake gateway."""
         self.assertEqual(self.client.get("/api/config").json()["engines"],
-                         ["local", "groq", "elevenlabs"])
+                         ["local", "groq", "elevenlabs", "deepgram", "gemini"])
 
     def test_cloud_file_records_the_engine_and_model(self):
         """Persist the cloud engine and fixture model for a file job."""
         for engine, name, model in (("groq", "Groq", "groq/whisper-large-v3-turbo"),
-                                    ("elevenlabs", "ElevenLabs", "elevenlabs/scribe_v3")):
+                                    ("elevenlabs", "ElevenLabs", "elevenlabs/scribe_v3"),
+                                    ("deepgram", "Deepgram", "deepgram/nova-3"),
+                                    ("gemini", "Gemini", "gemini/gemini-transcribe-1")):
             r = self.client.post("/api/files/transcribe",
                                  files={"file": ("ep.mp3", b"x", "audio/mpeg")},
                                  data={"engine": engine})

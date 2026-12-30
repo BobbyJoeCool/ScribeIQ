@@ -411,10 +411,10 @@ class CloudTests(ApiTestCase):
         self.hailiq_client = FakeHailIQ()
         super().setUp()
 
-    def test_config_offers_all_three(self):
+    def test_config_offers_every_engine(self):
         """Advertise Local, Groq, and ElevenLabs when HailIQ is enabled."""
         self.assertEqual(self.client.get("/api/config").json()["engines"],
-                         ["local", "groq", "elevenlabs"])
+                         ["local", "groq", "elevenlabs", "deepgram", "gemini"])
 
     def test_file_engine_and_model_are_saved(self):
         """Persist both the selected file engine and the answering cloud model."""

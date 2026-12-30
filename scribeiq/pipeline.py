@@ -3,8 +3,9 @@ speaker-labeled) text out. Runs on-device by default.
 
 - Transcription: MLX Whisper (Metal-accelerated on Apple Silicon).
 - Speaker identification: pyannote.audio (needs a free Hugging Face token).
-- Optional cloud engines through HailIQ (see hailiq.py): "groq" (Groq's hosted Whisper,
-  speakers still from pyannote here) and "elevenlabs" (ElevenLabs labels the speakers).
+- Optional cloud engines through HailIQ (see hailiq.py): "groq" (Groq's hosted Whisper) and
+  "gemini", with speakers still from pyannote here, and "elevenlabs" and "deepgram", which
+  label the speakers themselves.
 
 Models are loaded one at a time and released between steps, so a long file
 never holds Whisper and pyannote in memory together.
@@ -551,8 +552,9 @@ def unique_path(folder: Path, name: str, suffix: str) -> Path:
     return path
 
 
-ENGINES = ("local", "groq", "elevenlabs")
-CLOUD_ENGINES = ("groq", "elevenlabs")
+CLOUD_ENGINES = ("groq", "elevenlabs", "deepgram", "gemini")
+ENGINES = ("local", *CLOUD_ENGINES)
+LABELS_SPEAKERS = ("elevenlabs", "deepgram")  # the rest get speakers from pyannote on this Mac
 
 
 def unpack(result, model: str) -> tuple[list, str | None]:
@@ -633,8 +635,8 @@ def transcribe_source(source: str, *, model: str = "large-v3", identify_speakers
 
 def transcribe_in_cloud(source: str, engine: str, *, identify_speakers: bool = True,
                         num_speakers: int | None = None, progress=None, client=None) -> Result:
-    """Upload an audio source through HailIQ. Groq applies optional pyannote labels on
-    this Mac, and ElevenLabs can label speakers itself. A successful job removes any
+    """Upload an audio source through HailIQ. Speaker labels come from the provider
+    (LABELS_SPEAKERS) or from pyannote on this Mac. A successful job removes any
     cached download.
 
     Args:
@@ -658,7 +660,7 @@ def transcribe_in_cloud(source: str, engine: str, *, identify_speakers: bool = T
     client = client or hailiq.default_client()
     if client is None:
         raise PipelineError(hailiq.NOT_SET_UP)
-    local_speakers = identify_speakers and engine == "groq"
+    local_speakers = identify_speakers and engine not in LABELS_SPEAKERS
     if local_speakers:
         require_hf_token()  # fail before the upload, not after
     progress(0.05, "Preparing audio...")
@@ -666,7 +668,7 @@ def transcribe_in_cloud(source: str, engine: str, *, identify_speakers: bool = T
     if not raw.exists():
         raise PipelineError(f"File not found: {raw}")
     reply = hailiq.transcribe_audio(client, raw, engine,
-                                    diarize=identify_speakers and engine == "elevenlabs",
+                                    diarize=identify_speakers and not local_speakers,
                                     num_speakers=num_speakers, progress=progress,
                                     step=(0.15, 0.65 if local_speakers else 0.95))
     segments = reply.segments

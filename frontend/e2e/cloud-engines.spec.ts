@@ -8,7 +8,7 @@ import { expect, type Page, test } from "@playwright/test";
 import { openApp, openTab, pickFile, transcriptView } from "./helpers";
 
 // The E2E server has HailIQ "set up" with a fake client (tests/e2e_server.py), so the
-// Groq and ElevenLabs engines are offered, but nothing is sent anywhere: stubs answer.
+// cloud engines are offered, but nothing is sent anywhere: stubs answer.
 // A name containing "nocredits" fails like HailIQ's 402, and "offline" like HailIQ
 // being unreachable.
 
@@ -98,6 +98,26 @@ test("transcribe a file with ElevenLabs, which labels the speakers", async ({ pa
   const item = page.getByRole("list", { name: "Transcripts" }).getByRole("button", { name: /e2e-eleven-episode/ });
   await expect(item).toContainText("File · ElevenLabs");
 });
+
+for (const [value, name] of [
+  ["deepgram", "Deepgram"],
+  ["gemini", "Gemini"],
+]) {
+  test(`transcribe a file with ${name}, then find it labeled in History`, async ({ page }) => {
+    await openTab(page, "Transcribe a file");
+    await engine(page).selectOption(value);
+    await pickFile(page, `e2e-${value}-episode.mp3`);
+    await page.getByRole("button", { name: "Transcribe", exact: true }).click();
+    await expect(
+      transcriptView(page).getByText(`Welcome to e2e-${value}-episode.mp3, via ${name}.`),
+    ).toBeVisible({ timeout: 15_000 });
+    await openTab(page, "History");
+    const item = page
+      .getByRole("list", { name: "Transcripts" })
+      .getByRole("button", { name: new RegExp(`e2e-${value}-episode`) });
+    await expect(item).toContainText(`File · ${name}`);
+  });
+}
 
 test("out of ElevenLabs credits: Local is offered, and nothing reruns until asked", async ({ page }) => {
   await openTab(page, "Transcribe a file");
