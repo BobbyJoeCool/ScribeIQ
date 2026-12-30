@@ -25,7 +25,8 @@ from scribeiq.transcripts import TranscriptStore  # noqa: E402
 FAKE_RECORDER = Path(__file__).with_name("fake_recorder.py")
 
 
-MODELS = {"groq": "groq/whisper-large-v3-turbo", "elevenlabs": "elevenlabs/scribe_v3"}
+MODELS = {"groq": "groq/whisper-large-v3-turbo", "gemini": "gemini/gemini-transcribe-1",
+          "elevenlabs": "elevenlabs/scribe_v3", "deepgram": "deepgram/nova-3"}
 
 
 def fake_call(me_wav, them_wav, *, my_name, their_count, model, session_path, progress,
@@ -412,9 +413,9 @@ class CloudTests(ApiTestCase):
         super().setUp()
 
     def test_config_offers_every_engine(self):
-        """Advertise Local, Groq, and ElevenLabs when HailIQ is enabled."""
+        """Advertise Local and every cloud engine when HailIQ is enabled."""
         self.assertEqual(self.client.get("/api/config").json()["engines"],
-                         ["local", "groq", "elevenlabs", "deepgram", "gemini"])
+                         ["local", "groq", "gemini", "elevenlabs", "deepgram"])
 
     def test_file_engine_and_model_are_saved(self):
         """Persist both the selected file engine and the answering cloud model."""
@@ -442,6 +443,17 @@ class CloudTests(ApiTestCase):
                           data={"engine": "groq"})
         self.assertEqual(r.status_code, 400)
         self.assertIn("HF_TOKEN", r.json()["detail"])
+
+    def test_gemini_and_deepgram_are_queued_without_a_token(self):
+        """Accept speaker labels without a token: the job checks Gemini's length limit."""
+        for engine in ("gemini", "deepgram"):
+            with self.subTest(engine=engine), mock.patch.dict(os.environ, {"HF_TOKEN": ""}):
+                r = self.post("/api/files/transcribe",
+                              files={"file": ("ep.mp3", b"audio", "audio/mpeg")},
+                              data={"engine": engine})
+                self.assertEqual(r.status_code, 202, r.text)
+                job = wait_for_job(self.client, r.json()["id"])
+                self.assertEqual(job["status"], "done", job)
 
     def test_local_still_records_the_whisper_model(self):
         """Persist the chosen Whisper model for Local files."""

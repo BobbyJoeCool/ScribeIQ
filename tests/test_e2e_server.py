@@ -113,7 +113,7 @@ class StubAppTests(unittest.TestCase):
     def test_cloud_engines_are_offered(self):
         """Offer every engine using the fake gateway."""
         self.assertEqual(self.client.get("/api/config").json()["engines"],
-                         ["local", "groq", "elevenlabs", "deepgram", "gemini"])
+                         ["local", "groq", "gemini", "elevenlabs", "deepgram"])
 
     def test_cloud_file_records_the_engine_and_model(self):
         """Persist the cloud engine and fixture model for a file job."""

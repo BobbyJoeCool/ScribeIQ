@@ -112,7 +112,10 @@ export const settings: Settings = {
 };
 
 /** Settings with HailIQ set up: every engine on offer. */
-export const cloudSettings: Settings = { ...settings, engines: ["local", "groq", "elevenlabs", "deepgram", "gemini"] };
+export const cloudSettings: Settings = {
+  ...settings,
+  engines: ["local", "groq", "gemini", "elevenlabs", "deepgram"],
+};
 
 const BUTTONS: Record<Snapshot["state"], Snapshot["buttons"]> = {
   Idle: { record: true, pause: false, stop: false, finish: false },

@@ -476,20 +476,45 @@ class CloudSourceTests(unittest.TestCase):
         self.assertEqual([s["speaker"] for s in result.segments], ["Speaker 1", "Speaker 2"])
         self.assertEqual(result.model, "groq-model")
 
-    def test_who_labels_the_speakers(self):
-        """Ask Deepgram for labels without a token, and require one for Gemini."""
-        with mock.patch.dict(os.environ, {"HF_TOKEN": ""}):
-            self.run_source(engine="deepgram")
-            self.assertTrue(self.sent[0][3])
-            with self.assertRaisesRegex(pipeline.PipelineError, "HF_TOKEN"):
-                self.run_source(engine="gemini")
-        self.assertEqual(len(self.sent), 1)
-
     def test_groq_with_speakers_needs_the_hf_token_before_uploading(self):
         """Validate the token before uploading a Groq file with speaker identification."""
         with mock.patch.dict(os.environ, {"HF_TOKEN": ""}):
             with self.assertRaisesRegex(pipeline.PipelineError, "HF_TOKEN"):
                 self.run_source(engine="groq")
+        self.assertEqual(self.sent, [])
+
+    def test_deepgram_and_short_gemini_label_their_own_speakers(self):
+        """Use the provider's labels without a token or pyannote."""
+        with mock.patch.dict(os.environ, {"HF_TOKEN": ""}), \
+                mock.patch.object(hailiq, "audio_duration", return_value=600.0), \
+                mock.patch.object(pipeline, "prepare_audio") as prepare:
+            for engine in ("deepgram", "gemini"):
+                result = self.run_source(engine=engine)
+                self.assertEqual([s["speaker"] for s in result.segments],
+                                 ["Speaker 1", "Speaker 2"])
+        prepare.assert_not_called()
+        self.assertEqual([c[3] for c in self.sent], [True, True])
+
+    def test_long_gemini_speakers_come_from_pyannote(self):
+        """Transcribe with Gemini and label on this Mac past the 15-minute limit."""
+        wav = Path(self.tmp.name) / "ep.wav"
+        wav.write_bytes(b"wav")
+        turns = [{"start": 0.0, "end": 1.0, "speaker": "SPEAKER_00"},
+                 {"start": 1.0, "end": 2.0, "speaker": "SPEAKER_01"}]
+        with mock.patch.dict(os.environ, {"HF_TOKEN": "hf"}), \
+                mock.patch.object(hailiq, "audio_duration", return_value=3600.0), \
+                mock.patch.object(pipeline, "prepare_audio", return_value=wav), \
+                mock.patch.object(pipeline, "diarize", return_value=turns):
+            result = self.run_source(engine="gemini")
+        self.assertFalse(self.sent[0][3])
+        self.assertEqual([s["speaker"] for s in result.segments], ["Speaker 1", "Speaker 2"])
+
+    def test_long_gemini_without_a_token_sends_nothing(self):
+        """Explain why a long file needs the token before uploading it."""
+        with mock.patch.dict(os.environ, {"HF_TOKEN": ""}), \
+                mock.patch.object(hailiq, "audio_duration", return_value=3600.0), \
+                self.assertRaisesRegex(pipeline.PipelineError, "up to 15 minutes.*HF_TOKEN"):
+            self.run_source(engine="gemini")
         self.assertEqual(self.sent, [])
 
     def test_without_speakers_no_labels_and_no_token_needed(self):

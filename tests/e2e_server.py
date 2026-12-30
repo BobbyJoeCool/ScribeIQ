@@ -21,7 +21,8 @@ Stubs:
   offered, but nothing reaches HailIQ: the stubs answer for them. A file (or a
   call whose "your name" is) containing "nocredits" fails the way HailIQ's 402
   does; one containing "offline" fails as if HailIQ can't be reached. Both offer
-  "Use Local instead".
+  "Use Local instead". One containing "notoken" fails on Gemini as long audio does
+  when HF_TOKEN is missing.
 - Two transcripts are saved at startup so History is never empty.
 """
 
@@ -62,8 +63,8 @@ def require_enabled(environ=os.environ) -> None:
                          f"Set {ENABLE_VAR}=1 to run it; for real use run app.py.")
 
 
-MODELS = {"groq": "groq/whisper-large-v3-turbo", "elevenlabs": "elevenlabs/scribe_v3",
-          "deepgram": "deepgram/nova-3", "gemini": "gemini/gemini-transcribe-1"}
+MODELS = {"groq": "groq/whisper-large-v3-turbo", "gemini": "gemini/gemini-transcribe-1",
+          "elevenlabs": "elevenlabs/scribe_v3", "deepgram": "deepgram/nova-3"}
 
 
 class FakeHailIQ:
@@ -84,6 +85,8 @@ def cloud_failure(name: str, engine: str):
     """
     if "nocredits" in name:
         return hailiq.http_error(_Reply402(), hailiq.NAMES[engine])
+    if "notoken" in name and engine == "gemini":
+        return pipeline.PipelineError(pipeline.GEMINI_NEEDS_TOKEN)
     if "offline" in name:
         return hailiq.HailIQError(f"Couldn't reach HailIQ at {FakeHailIQ.url} "
                                   "(ConnectionError). Is it running, and is this Mac on "

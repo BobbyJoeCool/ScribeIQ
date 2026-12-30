@@ -50,7 +50,7 @@ export interface Segment {
 }
 
 /** Engine IDs accepted by the transcription API. */
-export type Engine = "local" | "groq" | "elevenlabs" | "deepgram" | "gemini";
+export type Engine = "local" | "groq" | "gemini" | "elevenlabs" | "deepgram";
 
 /** Structured transcript or read-only legacy text returned by the store. */
 export interface Transcript {

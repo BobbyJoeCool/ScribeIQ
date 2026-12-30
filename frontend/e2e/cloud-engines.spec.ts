@@ -99,25 +99,62 @@ test("transcribe a file with ElevenLabs, which labels the speakers", async ({ pa
   await expect(item).toContainText("File · ElevenLabs");
 });
 
-for (const [value, name] of [
-  ["deepgram", "Deepgram"],
-  ["gemini", "Gemini"],
-]) {
-  test(`transcribe a file with ${name}, then find it labeled in History`, async ({ page }) => {
-    await openTab(page, "Transcribe a file");
-    await engine(page).selectOption(value);
-    await pickFile(page, `e2e-${value}-episode.mp3`);
-    await page.getByRole("button", { name: "Transcribe", exact: true }).click();
-    await expect(
-      transcriptView(page).getByText(`Welcome to e2e-${value}-episode.mp3, via ${name}.`),
-    ).toBeVisible({ timeout: 15_000 });
-    await openTab(page, "History");
-    const item = page
-      .getByRole("list", { name: "Transcripts" })
-      .getByRole("button", { name: new RegExp(`e2e-${value}-episode`) });
-    await expect(item).toContainText(`File · ${name}`);
+test("transcribe a file with Gemini, then find it labeled in History", async ({ page }) => {
+  await openTab(page, "Transcribe a file");
+  await engine(page).selectOption("gemini");
+  await expect(shown(page, "Free; Google may use the audio to improve its products.")).toBeVisible();
+  await expect(whisperModel(page)).toHaveCount(0);
+
+  await pickFile(page, "e2e-gemini-episode.mp3");
+  await page.getByRole("button", { name: "Transcribe", exact: true }).click();
+  const view = transcriptView(page);
+  await expect(view.getByText("Welcome to e2e-gemini-episode.mp3, via Gemini.")).toBeVisible({ timeout: 15_000 });
+
+  await openTab(page, "History");
+  const item = page.getByRole("list", { name: "Transcripts" }).getByRole("button", { name: /e2e-gemini-episode/ });
+  await expect(item).toContainText("File · Gemini");
+});
+
+test("Gemini needs HF_TOKEN for a long file: the file stays chosen for another engine", async ({ page }) => {
+  await openTab(page, "Transcribe a file");
+  await engine(page).selectOption("gemini");
+  await pickFile(page, "notoken-episode.mp3");
+  await page.getByRole("button", { name: "Transcribe", exact: true }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Gemini labels speakers only on audio up to 15 minutes" })).toBeVisible({
+    timeout: 15_000,
   });
-}
+
+  await engine(page).selectOption("deepgram");
+  await page.getByRole("button", { name: "Transcribe", exact: true }).click();
+  await expect(transcriptView(page).getByText("Welcome to notoken-episode.mp3, via Deepgram.")).toBeVisible({ timeout: 15_000 });
+});
+
+test("Gemini needs HF_TOKEN for a long call: the recording can be finished again", async ({ page }) => {
+  await engine(page).selectOption("gemini");
+  await recordAndStop(page, "E2E notoken call", "Notoken Bob");
+  await page.getByRole("button", { name: /Finish/ }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Gemini labels speakers only on audio up to 15 minutes" })).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(page.getByText("Stopped", { exact: true })).toBeVisible();
+
+  await engine(page).selectOption("deepgram");
+  await page.getByRole("button", { name: /Finish/ }).click();
+  await expect(transcriptView(page).getByRole("heading", { name: "E2E notoken call" })).toBeVisible({ timeout: 15_000 });
+});
+
+test("record a call and finish it with Deepgram", async ({ page }) => {
+  await engine(page).selectOption("deepgram");
+  await expect(shown(page, "Uses your Deepgram credit; the audio goes to Deepgram through HailIQ.")).toBeVisible();
+  await recordAndStop(page, "E2E deepgram call", "Bob");
+  await page.getByRole("button", { name: /Finish/ }).click();
+  await expect(page.getByText("Sending Bob to Deepgram...")).toBeVisible();
+  await expect(transcriptView(page).getByRole("heading", { name: "E2E deepgram call" })).toBeVisible({ timeout: 15_000 });
+
+  await openTab(page, "History");
+  const item = page.getByRole("list", { name: "Transcripts" }).getByRole("button", { name: /E2E deepgram call/ });
+  await expect(item).toContainText("Call · Deepgram");
+});
 
 test("out of ElevenLabs credits: Local is offered, and nothing reruns until asked", async ({ page }) => {
   await openTab(page, "Transcribe a file");

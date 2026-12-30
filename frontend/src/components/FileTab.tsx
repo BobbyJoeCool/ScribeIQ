@@ -7,7 +7,7 @@ import { useEffect, useRef, useState, type DragEvent } from "react";
 import { api, type Settings } from "../api";
 import { useLive } from "../live";
 import { useToast } from "../toasts";
-import EnginePicker, { ENGINE_LABELS, LABELS_SPEAKERS, OfferLocal, useEngine } from "./EnginePicker";
+import EnginePicker, { ALWAYS_PYANNOTE, ENGINE_LABELS, OfferLocal, useEngine } from "./EnginePicker";
 import styles from "./FileTab.module.css";
 import layout from "./layout.module.css";
 import Progress from "./Progress";
@@ -62,7 +62,7 @@ export default function FileTab({ settings }: { settings: Settings | null }) {
   }, [settings]);
 
   const local = engine === "local";
-  const needsToken = !LABELS_SPEAKERS.includes(engine); // pyannote on this Mac
+  const needsToken = ALWAYS_PYANNOTE.includes(engine);
 
   /** Suggest a title from the current audio source until the user supplies one. */
   useEffect(() => {
@@ -127,7 +127,7 @@ export default function FileTab({ settings }: { settings: Settings | null }) {
     else if (file) form.append("file", file);
     form.append("name", name);
     form.append("identify_speakers", String(identify));
-    if (identify && speakers.trim()) form.append("num_speakers", speakers.trim());
+    if (identify && engine !== "deepgram" && speakers.trim()) form.append("num_speakers", speakers.trim());
     form.append("model", model);
     form.append("engine", engine);
 
@@ -232,8 +232,10 @@ export default function FileTab({ settings }: { settings: Settings | null }) {
               placeholder="Let it guess"
               value={speakers}
               onChange={(e) => setSpeakers(e.target.value)}
-              disabled={!identify}
+              disabled={!identify || engine === "deepgram"}
             />
+            {engine === "deepgram" && <span className="hint">Deepgram works this out itself.</span>}
+            {engine === "gemini" && <span className="hint">Used only for audio over 15 minutes.</span>}
           </label>
           {local && (
             <label>
@@ -252,7 +254,9 @@ export default function FileTab({ settings }: { settings: Settings | null }) {
         <label className={layout.check}>
           <input type="checkbox" checked={identify} onChange={(e) => setIdentify(e.target.checked)} />
           Identify speakers
-          {!needsToken ? (
+          {engine === "gemini" ? (
+            <span className="hint">Gemini labels speakers up to 15 minutes; longer audio needs HF_TOKEN.</span>
+          ) : !needsToken ? (
             <span className="hint">{ENGINE_LABELS[engine]} labels the speakers; no HF_TOKEN needed.</span>
           ) : (
             <span className={`hint ${identify && settings && !settings.hf_token ? "warn" : ""}`}>

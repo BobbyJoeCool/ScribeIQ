@@ -4,16 +4,27 @@ All notable changes to ScribeIQ are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/); the version lives in
 `frontend/package.json` and `scribeiq/__init__.py`.
 
-## [Unreleased]
+## [1.3.0] - 2026-12-30
 
 ### Added
 
-- **Deepgram and Gemini engines, through HailIQ.** Deepgram labels the speakers
-  itself and spends the account's Deepgram credit, so ScribeIQ's HailIQ key must
-  be allowed paid models. Gemini is free, but Google may train on the audio;
-  pyannote finds its speakers on this Mac, so labels work at any length. Files
-  over 30 minutes go to Gemini in parts.
+- **Gemini engine, through HailIQ**, on Google's free tier, for files and calls.
+  Gemini labels the speakers on audio up to 15 minutes; on anything longer,
+  pyannote finds them on this Mac (needs `HF_TOKEN`). Audio over 30 minutes is
+  sent in parts, spaced to stay inside the free tier. Google may use the audio to
+  improve its products, and the picker says so.
+- **Deepgram engine, through HailIQ**, for files and calls. It labels the
+  speakers itself and uses the Deepgram account's credit. HailIQ counts it as a
+  paid model, so ScribeIQ's HailIQ key must allow paid use. Takes up to about
+  2 h 15 min.
+- `transcribe.py --engine gemini|deepgram`.
 - An engine HailIQ has no alias for says so and offers **Use Local instead**.
+
+### Changed
+
+- A call sent to ElevenLabs or Deepgram checks that the other side's track fits
+  one upload before sending the first, so a call that can't finish uses no
+  credit.
 
 ## [1.2.0] - 2026-12-16
 
