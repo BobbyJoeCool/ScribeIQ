@@ -585,6 +585,11 @@ def check_engine(engine: str) -> None:
         raise PipelineError(f"Unknown engine '{engine}'. Choose one of: {', '.join(ENGINES)}.")
 
 
+GEMINI_NEEDS_TOKEN = ("Gemini labels speakers only on audio up to 15 minutes. Longer audio is "
+                      "labeled on this Mac, which needs HF_TOKEN in .env (see README). Add it, "
+                      "or use ElevenLabs or Deepgram.")
+
+
 def require_token_for(engine: str) -> None:
     """Check HF_TOKEN before an upload whose speakers pyannote will label on this Mac.
 
@@ -596,9 +601,7 @@ def require_token_for(engine: str) -> None:
             audio needs one when shorter audio doesn't.
     """
     if engine == "gemini" and not os.environ.get("HF_TOKEN"):
-        raise PipelineError("Gemini labels speakers only on audio up to 15 minutes. Longer "
-                            "audio is labeled on this Mac, which needs HF_TOKEN in .env (see "
-                            "README). Add it, or use ElevenLabs or Deepgram.")
+        raise PipelineError(GEMINI_NEEDS_TOKEN)
     require_hf_token()
 
 

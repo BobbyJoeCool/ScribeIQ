@@ -154,14 +154,14 @@ class ClientTests(unittest.TestCase):
         self.assertNotIn("num_speakers", data)  # HailIQ refuses one for Deepgram
 
     def test_gemini_asks_for_speakers_without_a_count_and_stays_free(self):
-        """Use the Gemini alias at the key's own mode, with labels but no speaker count."""
+        """Ask HailIQ for a free model whatever the key's default mode, with labels but no speaker count."""
         http = FakeHttp()
         with mock.patch.object(hailiq, "audio_duration", return_value=60.0):
             self.client(http).transcribe(self.audio, "gemini", diarize=True, num_speakers=3)
         data = http.posts[0]["data"]
         self.assertEqual((data["model"], data["diarize"]), ("gemini-transcribe", "true"))
         self.assertNotIn("num_speakers", data)
-        self.assertNotIn("mode", data)
+        self.assertEqual(data["mode"], "free")
 
     def gemini_waits(self, lengths):
         """Upload clips of the given lengths to Gemini on a fake clock.
@@ -563,6 +563,14 @@ class TranscribeAudioTests(unittest.TestCase):
             hailiq.transcribe_audio(client, audio, "deepgram", diarize=True)
         self.assertEqual(client.uploads, [])
 
+    def test_require_one_piece(self):
+        """Accept audio that fits one upload and refuse audio that doesn't."""
+        audio = make_audio(self.dir / "a.wav", [(12, True)])
+        hailiq.require_one_piece(audio, "deepgram")
+        with mock.patch.object(hailiq, "MAX_UPLOAD", 20_000), \
+                self.assertRaisesRegex(hailiq.HailIQError, "too long to send to Deepgram"):
+            hailiq.require_one_piece(audio, "deepgram")
+
     def test_gemini_splits_by_length(self):
         """Send Gemini audio past its time limit in parts, however small the file is."""
         audio = make_audio(self.dir / "a.wav", [(12, True)])
@@ -585,8 +593,8 @@ class TranscribeAudioTests(unittest.TestCase):
     def test_who_labels_speakers(self):
         """Leave speakers to pyannote for Groq, and for Gemini past 15 minutes."""
         for engine, length, expected in (("groq", 60, False), ("elevenlabs", 7200, True),
-                                         ("deepgram", 7200, True), ("gemini", 895, True),
-                                         ("gemini", 896, False)):
+                                         ("deepgram", 7200, True), ("gemini", 899, True),
+                                         ("gemini", 900, False)):
             with self.subTest(engine=engine, length=length), \
                     mock.patch.object(hailiq, "audio_duration", return_value=length):
                 self.assertEqual(hailiq.labels_speakers(engine, self.dir / "a.wav"), expected)
@@ -648,6 +656,9 @@ class CloudCallTests(unittest.TestCase):
         patcher = mock.patch.object(hailiq, "transcribe_audio", side_effect=fake)
         patcher.start()
         self.addCleanup(patcher.stop)
+        fits = mock.patch.object(hailiq, "require_one_piece")  # the tracks aren't real files
+        self.fits = fits.start()
+        self.addCleanup(fits.stop)
 
     def call(self, engine, their_count=1):
         """Run the call pipeline against the fake gateway and track paths.
@@ -724,6 +735,14 @@ class CloudCallTests(unittest.TestCase):
                          [(False, False), (False, True)])
         self.assertEqual([s["speaker"] for s in result.segments],
                          ["Bob", "Speaker 1", "Speaker 2"])
+
+    def test_a_track_too_long_stops_the_call_before_any_upload(self):
+        """Refuse the call before the microphone track has used any credit."""
+        self.fits.side_effect = hailiq.too_long("Deepgram")
+        with self.assertRaisesRegex(hailiq.HailIQError, "too long"):
+            self.call("deepgram")
+        self.fits.assert_called_once_with(self.them, "deepgram")
+        self.assertEqual(self.sent, [])
 
     def test_short_group_call_on_gemini_uses_its_speakers(self):
         """Trim both tracks and use Gemini's labels, with no token."""

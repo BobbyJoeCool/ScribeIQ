@@ -40,11 +40,12 @@ from .pipeline import PipelineError, audio_duration, ffmpeg_reason
 ALIASES = {"groq": "whisper", "gemini": "gemini-transcribe", "elevenlabs": "scribe",
            "deepgram": "nova"}
 NAMES = {"groq": "Groq", "gemini": "Gemini", "elevenlabs": "ElevenLabs", "deepgram": "Deepgram"}
+MODES = {"gemini": "free", "deepgram": "paid"}  # the others use the key's default mode
 ONE_PIECE = ("elevenlabs", "deepgram")  # never split: speaker numbers restart in every part
 TRIMMED = ("groq", "gemini")  # call tracks lose their long silences before upload
 # Gemini's limits, each a little under the real one (15 min with speakers, 60 min without,
-# about 66 min of audio a minute on the free tier) because compressing can add a moment.
-GEMINI_SPEAKER_SECONDS = 15 * 60 - 5
+# about 66 min of audio a minute on the free tier) because compressing adds a few milliseconds.
+GEMINI_SPEAKER_SECONDS = 15 * 60 - 1
 GEMINI_PART_SECONDS = 59 * 60
 GEMINI_SECONDS_PER_MINUTE = 60 * 60
 MAX_UPLOAD = 24_000_000  # HailIQ takes 25 MB; leave room for the form around the file
@@ -170,9 +171,10 @@ class Client:
         language = (self.language or config.LANGUAGE or "auto").lower()
         if language != "auto":
             data["language"] = language
-        if engine == "deepgram":
-            # HailIQ counts Deepgram as paid, and ScribeIQ's key defaults to free models.
-            data["mode"] = "paid"
+        # HailIQ counts Deepgram as paid, whatever the key's default mode. Gemini is offered
+        # as free, so never let a key that defaults to paid models charge for it.
+        if engine in MODES:
+            data["mode"] = MODES[engine]
         if diarize and engine != "groq":
             data["diarize"] = "true"
             if num_speakers and engine == "elevenlabs":  # the others refuse a speaker count
@@ -496,9 +498,7 @@ def transcribe_audio(client: Client, source: Path, engine: str, *, diarize: bool
         if size <= MAX_UPLOAD and (longest is None or audio_duration(audio) <= longest):
             parts = [(audio, 0.0)]
         elif engine in ONE_PIECE:
-            raise HailIQError(
-                f"This audio is too long to send to {name} in one piece (over about 2 h 15 "
-                "min). Use Local or Groq instead.", status=413, offer_local=True)
+            raise too_long(name)
         else:
             parts = split(audio, work, size, longest)
         segments, model = [], None
@@ -518,6 +518,38 @@ def transcribe_audio(client: Client, source: Path, engine: str, *, diarize: bool
         return Reply(segments, model)
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def too_long(name: str) -> HailIQError:
+    """Build the error for audio that a provider would need in more than one upload.
+
+    Args:
+        name: Display name of the provider.
+
+    Returns:
+        The error, which offers Local.
+    """
+    return HailIQError(
+        f"This audio is too long to send to {name} in one piece (over about 2 h 15 "
+        "min). Use Local or Groq instead.", status=413, offer_local=True)
+
+
+def require_one_piece(source: Path, engine: str) -> None:
+    """Check that audio fits one upload, without sending it. A call uses this on its second
+    track, so a refusal comes before the first track has used any credit.
+
+    Args:
+        source: Audio file to check. It is compressed to a temporary file to learn its size.
+        engine: Cloud engine ID.
+
+    Raises:
+        PipelineError: The audio could not be compressed.
+        HailIQError: The audio is too long for this engine.
+    """
+    with tempfile.TemporaryDirectory(prefix="scribeiq_hailiq_") as work:
+        audio = encode(Path(source), Path(work) / "audio.ogg")
+        if audio.stat().st_size > MAX_UPLOAD:
+            raise too_long(NAMES[engine])
 
 
 def split(audio: Path, work: Path, size: int, longest: float | None = None) -> list:

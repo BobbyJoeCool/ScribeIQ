@@ -244,6 +244,10 @@ def transcribe_call_in_cloud(me_wav: Path, them_wav: Path, engine: str, *, my_na
     if local_speakers:
         pipeline.require_token_for(engine)  # fail before the upload, not after
     trim = engine in hailiq.TRIMMED
+    if engine in hailiq.ONE_PIECE:
+        # Both tracks must fit before the first one uses any credit.
+        progress(0.02, "Checking the call's length...")
+        hailiq.require_one_piece(Path(them_wav), engine)
 
     progress(0.05, f"Sending {my_name} to {hailiq.NAMES[engine]}...")
     mine = hailiq.transcribe_audio(client, Path(me_wav), engine, trim_silence=trim,

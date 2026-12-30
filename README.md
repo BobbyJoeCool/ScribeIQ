@@ -124,6 +124,14 @@ The built interface (`frontend/dist`) isn't committed: it's generated output, an
 Everything above runs on this Mac. For speed or accuracy, ScribeIQ can also send a recording or a file to a cloud engine, through [HailIQ](https://github.com/BobbyJoeCool/HailIQ), a self-hosted AI gateway. HailIQ holds the provider keys, applies its own key rules, and checks credits, so ScribeIQ only needs HailIQ's address and a key:
 
 1. On the HailIQ server, create a key for ScribeIQ. Mode `free` and privacy `open` cover Groq, Gemini and ElevenLabs. HailIQ counts Deepgram as a paid model, so to use it, also allow paid use on the key (a small monthly budget for the app keeps it in check). ScribeIQ asks for a paid model only when Deepgram is picked.
+
+   ScribeIQ uses four aliases from the `transcription:` section of HailIQ's `config/models.yaml`: `whisper`, `scribe`, `nova` and `gemini-transcribe`. HailIQ's example config has the first three; add the last one for Gemini:
+
+   ```yaml
+   gemini-transcribe:
+     - { model: gemini/gemini-transcribe-1, tier: free, credential: gemini_free, capabilities: [diarization] }
+   ```
+
 2. Put it in `.env` as `HAILIQ_KEY=...`, plus `HAILIQ_URL=...` if HailIQ isn't at `http://voyager:8080/v1`, and restart ScribeIQ.
 
 An **Engine** picker then appears on both tabs:

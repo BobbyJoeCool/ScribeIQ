@@ -256,6 +256,7 @@ describe("FileTab with the cloud engines", () => {
     const spy = routes();
     renderWithProviders(<FileTab settings={{ ...cloudSettings, hf_token: false }} />);
     pick("gemini");
+    expect(screen.getByText("Used only for audio over 15 minutes.")).toBeTruthy();
     expect(screen.getByText("Free; Google may use the audio to improve its products.")).toBeTruthy();
     expect(screen.getByText("Gemini labels speakers up to 15 minutes; longer audio needs HF_TOKEN.")).toBeTruthy();
     await start(spy);
@@ -268,8 +269,10 @@ describe("FileTab with the cloud engines", () => {
     pick("deepgram");
     expect(screen.getByText("Uses your Deepgram credit; the audio goes to Deepgram through HailIQ.")).toBeTruthy();
     expect(screen.getByText("Deepgram labels the speakers; no HF_TOKEN needed.")).toBeTruthy();
+    expect((screen.getByLabelText(/Expected number of speakers/) as HTMLInputElement).disabled).toBe(true);
     await start(spy);
     expect(sentForm(spy).get("engine")).toBe("deepgram");
+    expect(sentForm(spy).get("num_speakers")).toBeNull(); // Deepgram takes no count
   });
 
   it("remembers the engine, and falls back to Local when it's no longer offered", () => {

@@ -115,6 +115,34 @@ test("transcribe a file with Gemini, then find it labeled in History", async ({ 
   await expect(item).toContainText("File · Gemini");
 });
 
+test("Gemini needs HF_TOKEN for a long file: the file stays chosen for another engine", async ({ page }) => {
+  await openTab(page, "Transcribe a file");
+  await engine(page).selectOption("gemini");
+  await pickFile(page, "notoken-episode.mp3");
+  await page.getByRole("button", { name: "Transcribe", exact: true }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Gemini labels speakers only on audio up to 15 minutes" })).toBeVisible({
+    timeout: 15_000,
+  });
+
+  await engine(page).selectOption("deepgram");
+  await page.getByRole("button", { name: "Transcribe", exact: true }).click();
+  await expect(transcriptView(page).getByText("Welcome to notoken-episode.mp3, via Deepgram.")).toBeVisible({ timeout: 15_000 });
+});
+
+test("Gemini needs HF_TOKEN for a long call: the recording can be finished again", async ({ page }) => {
+  await engine(page).selectOption("gemini");
+  await recordAndStop(page, "E2E notoken call", "Notoken Bob");
+  await page.getByRole("button", { name: /Finish/ }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Gemini labels speakers only on audio up to 15 minutes" })).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(page.getByText("Stopped", { exact: true })).toBeVisible();
+
+  await engine(page).selectOption("deepgram");
+  await page.getByRole("button", { name: /Finish/ }).click();
+  await expect(transcriptView(page).getByRole("heading", { name: "E2E notoken call" })).toBeVisible({ timeout: 15_000 });
+});
+
 test("record a call and finish it with Deepgram", async ({ page }) => {
   await engine(page).selectOption("deepgram");
   await expect(shown(page, "Uses your Deepgram credit; the audio goes to Deepgram through HailIQ.")).toBeVisible();
